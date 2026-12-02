@@ -235,6 +235,12 @@ func processTrialEmail(db *sql.DB, cfg *config.Config, m *mailer.Mailer, job *db
 	switch payload.Kind {
 	case "activated":
 		if t.WithdrawalImmediate {
+			if payload.LicenseKey != "" {
+				redacted, _ := json.Marshal(trialNotice{ID: payload.ID, Kind: payload.Kind})
+				if err := dbpkg.ScrubJobPayload(db, job.ID, string(redacted)); err != nil {
+					log.Printf("[Jobs] purge de la clé du travail #%d impossible: %v", job.ID, err)
+				}
+			}
 			return nil
 		}
 		lic, err := dbpkg.GetLicense(db, t.LicenseID)

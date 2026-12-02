@@ -191,7 +191,11 @@ func RecordServicePulse(db *sql.DB, id, connection string, seq, cumulative int64
 			return nil, ErrServiceState
 		}
 		if gap <= 6000 && seq == w.Sequence+1 {
-			w.ConnectedMS += delta
+			credited := delta
+			if credited > gap {
+				credited = gap
+			}
+			w.ConnectedMS += credited
 		}
 	} else {
 		if (w.ConnectionOpen && at-w.LastSeenMS < 10000) || seq != 1 || cumulative != 0 || closed {

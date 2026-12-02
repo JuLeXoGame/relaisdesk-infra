@@ -165,9 +165,12 @@ func TestErrorURLsExtraction(t *testing.T) {
 	if len(errorURLs("erreur simple sans lien")) != 0 {
 		t.Fatal("aucun lien attendu")
 	}
-	dupes := errorURLs("voir https://a.example/x. puis https://a.example/x")
-	if len(dupes) != 1 || dupes[0] != "https://a.example/x" {
+	dupes := errorURLs("voir https://relaisdesk.fr/x. puis https://relaisdesk.fr/x")
+	if len(dupes) != 1 || dupes[0] != "https://relaisdesk.fr/x" {
 		t.Fatalf("ponctuation/dedoublonnage: %v", dupes)
+	}
+	if untrusted := errorURLs("phishing https://a.example/x et http://relaisdesk.fr/y"); len(untrusted) != 0 {
+		t.Fatalf("liens hors liste blanche doivent etre rejetes: %v", untrusted)
 	}
 }
 

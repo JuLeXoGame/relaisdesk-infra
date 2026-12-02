@@ -81,7 +81,11 @@ func Customer2FASendEmailCodeHandler(db *sql.DB, mail *mailer.Mailer) http.Handl
 
 		code, email, err := dbpkg.SendCustomer2FAEmailCode(db, req.ChallengeToken)
 		if err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			status := http.StatusUnauthorized
+			if strings.Contains(err.Error(), "patienter") {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, err.Error(), status)
 			return
 		}
 
@@ -116,7 +120,7 @@ func Customer2FASetupWithTokenHandler(db *sql.DB) http.HandlerFunc {
 		}
 		req.Token = strings.TrimSpace(req.Token)
 		if len(req.Token) < 32 || len(req.Token) > 256 {
-			writeJSONError(w, "Lien invalide ou expiré", http.StatusBadRequest)
+			writeJSONError(w, "Lien invalide ou expiré", http.StatusUnauthorized)
 			return
 		}
 
@@ -129,12 +133,12 @@ func Customer2FASetupWithTokenHandler(db *sql.DB) http.HandlerFunc {
 			WHERE token_hash = ? AND consumed_at IS NULL
 		`, tokenHash).Scan(&email, &expiresRaw)
 		if err != nil {
-			writeJSONError(w, "Lien invalide ou expiré", http.StatusBadRequest)
+			writeJSONError(w, "Lien invalide ou expiré", http.StatusUnauthorized)
 			return
 		}
 		expiresAt, parseErr := dbpkg.ParseSQLiteTime(expiresRaw)
 		if parseErr != nil || !expiresAt.After(time.Now().UTC()) {
-			writeJSONError(w, "Lien invalide ou expiré", http.StatusBadRequest)
+			writeJSONError(w, "Lien invalide ou expiré", http.StatusUnauthorized)
 			return
 		}
 
@@ -205,7 +209,7 @@ func Customer2FAEnableHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if err := dbpkg.EnableCustomerTOTPWithPassword(db, identity.Email, req.Password, req.Secret, req.Code, req.RecoveryCodes); err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			writeJSONError(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 
@@ -242,7 +246,7 @@ func Customer2FADisableHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if err := dbpkg.DisableCustomerTOTP(db, identity.Email, req.Password, req.Code); err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			writeJSONError(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 
@@ -298,7 +302,7 @@ func Customer2FARecoveryCodesHandler(db *sql.DB) http.HandlerFunc {
 
 		codes, err := dbpkg.RegenerateCustomerRecoveryCodes(db, identity.Email, req.Password, req.Code)
 		if err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			writeJSONError(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 

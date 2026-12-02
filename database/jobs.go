@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -133,12 +134,23 @@ func FailJob(db *sql.DB, job *Job, processingErr error, now time.Time) error {
 	if job.Attempts >= job.MaxAttempts {
 		status = "dead"
 	}
+	payload := job.Payload
+	if status == "dead" && strings.Contains(payload, `"license_key"`) {
+		var obj map[string]any
+		if json.Unmarshal([]byte(payload), &obj) == nil {
+			delete(obj, "license_key")
+			if cleaned, err := json.Marshal(obj); err == nil {
+				payload = string(cleaned)
+			}
+		}
+	}
 	delay := time.Minute * time.Duration(1<<min(max(job.Attempts-1, 0), 8))
 	_, err := db.Exec(`
 		UPDATE jobs SET status = ?, available_at = ?, locked_at = NULL, last_error = ?,
+		payload = ?,
 		completed_at = CASE WHEN ? = 'dead' THEN ? ELSE NULL END
 		WHERE id = ? AND status = 'processing'
-	`, status, now.UTC().Add(delay).Format(time.RFC3339), message, status,
+	`, status, now.UTC().Add(delay).Format(time.RFC3339), message, payload, status,
 		now.UTC().Format(time.RFC3339), job.ID)
 	return err
 }

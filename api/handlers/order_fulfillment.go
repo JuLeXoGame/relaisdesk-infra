@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	dbpkg "database"
 	"database/sql"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"api/config"
@@ -30,6 +32,7 @@ func ensureOrderInvoice(db *sql.DB, cfg *config.Config, order *dbpkg.Order, paym
 		CustomerCountry:    order.BillingCountry,
 		CustomerSIRET:      order.BillingSIRET,
 		Plan:               order.Plan,
+		BillingCycle:       order.BillingCycle,
 		Technicians:        order.Technicians,
 		AmountHT:           order.Price,
 		AmountTVA:          0,
@@ -42,8 +45,10 @@ func ensureOrderInvoice(db *sql.DB, cfg *config.Config, order *dbpkg.Order, paym
 	}
 
 	var pdfBytes []byte
-	if created.PDFPath != "" && isAllowedInvoicePath(cfg, created.PDFPath) {
-		pdfBytes, _ = os.ReadFile(created.PDFPath)
+	if created.PDFPath != "" && strings.EqualFold(filepath.Ext(created.PDFPath), ".pdf") && isAllowedInvoicePath(cfg, created.PDFPath) {
+		if raw, readErr := os.ReadFile(created.PDFPath); readErr == nil && bytes.HasPrefix(raw, []byte("%PDF-")) {
+			pdfBytes = raw
+		}
 	}
 	if len(pdfBytes) == 0 {
 		pdfPath, generated, generateErr := invoice.GenerateInvoicePDF(cfg.InvoicesDir, created, paymentLabel)

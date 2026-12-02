@@ -197,7 +197,7 @@ func main() {
 	mux.Handle("/api/v1/customer/login/google", middleware.StrictAuthLimiter(10, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerGoogleLoginHandler(db, cfg.GoogleClientID)))))
 	mux.Handle("/api/v1/customer/login/2fa", middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerLogin2FAHandler(db)))))
 	mux.Handle("/api/v1/customer/login/2fa/send-email-code", middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FASendEmailCodeHandler(db, mail)))))
-	mux.Handle("/api/v1/customer/login/request", middleware.StrictAuthLimiter(5, time.Hour, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerLoginRequestHandler(db, cfg, mail)))))
+	mux.Handle("/api/v1/customer/login/request", middleware.RateLimit(5, time.Hour)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerLoginRequestHandler(db, cfg, mail)))))
 	mux.Handle("/api/v1/customer/login/verify", middleware.StrictAuthLimiter(10, time.Hour, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerLoginVerifyHandler(db)))))
 	mux.Handle("/api/v1/customer/password/reset", middleware.StrictAuthLimiter(10, time.Hour, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerSetPasswordWithTokenHandler(db)))))
 	mux.Handle("/api/v1/customer/2fa/setup-token", middleware.StrictAuthLimiter(10, time.Hour, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FASetupWithTokenHandler(db)))))
@@ -324,7 +324,7 @@ func main() {
 	mux.Handle("/api/v1/customer/billing-portal", customerAuth(middleware.RateLimit(20, time.Hour)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerBillingPortalHandler(db, cfg))))))
 	mux.Handle("/api/v1/customer/dashboard", customerAuth(http.HandlerFunc(method(http.MethodGet, handlers.CustomerDashboardHandler(db)))))
 	mux.Handle("/api/v1/customer/preferences", customerAuth(http.HandlerFunc(method(http.MethodPut, handlers.CustomerPreferencesHandler(db)))))
-	mux.Handle("/api/v1/customer/preferences/password", customerAuth(http.HandlerFunc(method(http.MethodPost, handlers.CustomerChangePasswordHandler(db)))))
+	mux.Handle("/api/v1/customer/preferences/password", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.CustomerChangePasswordHandler(db))))))
 	mux.Handle("/api/v1/customer/licenses/", customerAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/renew") {
 			handlers.CustomerRenewLicenseHandler(db, cfg, mail)(w, r)
@@ -395,10 +395,10 @@ func main() {
 	})))
 	mux.Handle("/api/v1/customer/device-folders/", customerAuth(http.HandlerFunc(handlers.CustomerFolderActionHandler(db))))
 	mux.Handle("/api/v1/customer/2fa/setup", customerAuth(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FASetupHandler(db)))))
-	mux.Handle("/api/v1/customer/2fa/enable", customerAuth(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FAEnableHandler(db)))))
-	mux.Handle("/api/v1/customer/2fa/disable", customerAuth(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FADisableHandler(db)))))
+	mux.Handle("/api/v1/customer/2fa/enable", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FAEnableHandler(db))))))
+	mux.Handle("/api/v1/customer/2fa/disable", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FADisableHandler(db))))))
 	mux.Handle("/api/v1/customer/2fa/status", customerAuth(http.HandlerFunc(method(http.MethodGet, handlers.Customer2FAStatusHandler(db)))))
-	mux.Handle("/api/v1/customer/2fa/recovery-codes", customerAuth(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FARecoveryCodesHandler(db)))))
+	mux.Handle("/api/v1/customer/2fa/recovery-codes", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FARecoveryCodesHandler(db))))))
 
 	// Technician Routes
 	mux.Handle("/api/v1/technician/login", middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.TechnicianLoginHandler(db, settings)))))

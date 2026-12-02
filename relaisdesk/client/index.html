@@ -526,6 +526,10 @@
             <input id="changeNewPassword" type="password" autocomplete="new-password" minlength="8" required placeholder="••••••••">
             <label for="changeConfirmPassword" data-i18n="settings_conf_new_pwd">Confirmer le nouveau mot de passe</label>
             <input id="changeConfirmPassword" type="password" autocomplete="new-password" minlength="8" required placeholder="••••••••">
+            <div id="changePassword2FAGroup" class="stack" style="display: none;">
+              <label for="changePassword2FACode">Code de double authentification (2FA ou code de secours)</label>
+              <input id="changePassword2FACode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+            </div>
             <button id="changePasswordButton" class="button secondary" type="submit" data-i18n="btn_change_pwd">Modifier mon mot de passe</button>
             <p id="changePasswordMessage" class="message" role="status" aria-live="polite"></p>
           </form>

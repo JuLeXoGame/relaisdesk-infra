@@ -129,7 +129,7 @@ func TeamAcceptInvitationHandler(db *sql.DB) http.HandlerFunc {
 		}
 		token, email, err := dbpkg.AcceptTeamInvitation(db, req.Token)
 		if err != nil {
-			writeJSONError(w, "Invitation invalide, expirée ou révoquée", 400)
+			writeJSONError(w, "Invitation invalide, expirée ou révoquée", http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")

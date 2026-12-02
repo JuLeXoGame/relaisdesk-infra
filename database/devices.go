@@ -446,20 +446,40 @@ func ListDevicesByLicense(db *sql.DB, id string) ([]Device, error) {
 	return ListDevicePage(db, 0, id, 0, 200)
 }
 func updateDevice(db *sql.DB, ownerField string, owner any, id, alias, notes string, folderID ...string) error {
-	alias = strings.TrimSpace(alias)
-	notes = strings.TrimSpace(notes)
-	if db == nil || !validDeviceMetadata(alias, notes) {
+	var folderPtr *string
+	if len(folderID) > 0 {
+		folderPtr = &folderID[0]
+	}
+	return updateDevicePartial(db, ownerField, owner, id, &alias, &notes, folderPtr)
+}
+func updateDevicePartial(db *sql.DB, ownerField string, owner any, id string, alias, notes, folderID *string) error {
+	if db == nil {
 		return errors.New("alias ou notes invalides")
 	}
-
-	now := time.Now().UTC()
-	var res sql.Result
-	var err error
-
-	if len(folderID) > 0 {
-		fID := strings.TrimSpace(folderID[0])
+	var curAlias, curNotes, curFolder string
+	if err := db.QueryRow("SELECT alias, notes, folder_id FROM devices WHERE device_id=? AND "+ownerField+"=? AND is_active=1", id, owner).Scan(&curAlias, &curNotes, &curFolder); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrDeviceAuthorization
+		}
+		return err
+	}
+	newAlias := curAlias
+	if alias != nil {
+		newAlias = strings.TrimSpace(*alias)
+	}
+	newNotes := curNotes
+	if notes != nil {
+		newNotes = strings.TrimSpace(*notes)
+	}
+	if !validDeviceMetadata(newAlias, newNotes) {
+		return errors.New("alias ou notes invalides")
+	}
+	newFolder := curFolder
+	if folderID != nil {
+		fID := strings.TrimSpace(*folderID)
 		if fID != "" {
 			var exists int
+			var err error
 			if ownerField == "license_id" {
 				err = db.QueryRow("SELECT 1 FROM device_folders WHERE folder_id = ? AND license_id = ?", fID, owner).Scan(&exists)
 			} else {
@@ -469,11 +489,10 @@ func updateDevice(db *sql.DB, ownerField string, owner any, id, alias, notes str
 				return ErrFolderNotFound
 			}
 		}
-		res, err = db.Exec("UPDATE devices SET alias=?,notes=?,folder_id=?,updated_at=? WHERE device_id=? AND "+ownerField+"=? AND is_active=1", alias, notes, fID, now, id, owner)
-	} else {
-		res, err = db.Exec("UPDATE devices SET alias=?,notes=?,updated_at=? WHERE device_id=? AND "+ownerField+"=? AND is_active=1", alias, notes, now, id, owner)
+		newFolder = fID
 	}
-
+	now := time.Now().UTC()
+	res, err := db.Exec("UPDATE devices SET alias=?,notes=?,folder_id=?,updated_at=? WHERE device_id=? AND "+ownerField+"=? AND is_active=1", newAlias, newNotes, newFolder, now, id, owner)
 	return deviceAffected(res, err)
 }
 func deviceAffected(res sql.Result, err error) error {
@@ -492,8 +511,14 @@ func deviceAffected(res sql.Result, err error) error {
 func UpdateDeviceAlias(db *sql.DB, id int64, device, alias, notes string, folderID ...string) error {
 	return updateDevice(db, "customer_id", id, device, alias, notes, folderID...)
 }
+func CustomerUpdateDeviceFields(db *sql.DB, id int64, device string, alias, notes, folderID *string) error {
+	return updateDevicePartial(db, "customer_id", id, device, alias, notes, folderID)
+}
 func TechnicianUpdateDevice(db *sql.DB, id, device, alias, notes string, folderID ...string) error {
 	return updateDevice(db, "license_id", strings.ToUpper(id), device, alias, notes, folderID...)
+}
+func TechnicianUpdateDeviceFields(db *sql.DB, id, device string, alias, notes, folderID *string) error {
+	return updateDevicePartial(db, "license_id", strings.ToUpper(id), device, alias, notes, folderID)
 }
 func DeleteDevice(db *sql.DB, id int64, device string) error {
 	if db == nil {

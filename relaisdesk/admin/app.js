@@ -1171,7 +1171,11 @@ async function fetchOrders() {
                 <button class="btn btn-success btn-sm" data-action="mark-order-paid" data-order-id="${escapeHtml(ord.order_id)}">
                   ✅ Valider Virement
                 </button>
-              ` : (isPendingCrypto ? `<span style="font-size: 0.8rem; color: var(--text-secondary);">⏳ Dépôt attendu (auto)</span>` : (needsRetry ? `
+              ` : (isPendingCrypto ? `
+                <button class="btn btn-secondary btn-sm" data-action="mark-order-paid" data-order-id="${escapeHtml(ord.order_id)}" title="Réconciliation manuelle si dépôt OKX reçu mais non apparié automatiquement">
+                  ✅ Valider Crypto
+                </button>
+              ` : (needsRetry ? `
                 <button class="btn btn-secondary btn-sm" data-action="retry-order-fulfillment" data-order-id="${escapeHtml(ord.order_id)}">
                   🔄 Relancer
                 </button>
@@ -1230,7 +1234,7 @@ async function retryOrderFulfillment(orderId) {
 }
 
 async function markOrderPaid(orderId) {
-  if (!confirm(`Confirmez-vous la réception du virement pour la commande ${orderId} ?\n\nCela va créer immédiatement la licence client, générer la facture et expédier l'email.`)) {
+  if (!confirm(`Confirmez-vous la réception du règlement pour la commande ${orderId} ?\n\nCela va créer immédiatement la licence client, générer la facture et expédier l'email.`)) {
     return;
   }
 
@@ -1339,9 +1343,33 @@ async function downloadInvoice(invoiceNumber) {
   try {
     const resp = await authFetch(`${API_BASE_URL}/api/v1/admin/invoices/${encodeURIComponent(invoiceNumber)}/download`);
     if (!resp.ok) throw new Error("Erreur téléchargement facture");
-    const blob = await resp.blob();
-    const url = window.URL.createObjectURL(blob);
-    window.open(url, "_blank");
+    const contentType = (resp.headers.get("Content-Type") || "").toLowerCase();
+    const buf = await resp.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const isPDF = contentType.includes("application/pdf") &&
+      bytes.length >= 5 &&
+      bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
+
+    if (isPDF) {
+      const pdfBlob = new Blob([buf], { type: "application/pdf" });
+      const url = window.URL.createObjectURL(pdfBlob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+      return;
+    }
+
+    // Never open uploaded HTML/non-PDF invoices in a same-origin blob tab
+    // (which would bypass the server's CSP: sandbox header). Force download.
+    const safeBlob = new Blob([buf], { type: "application/octet-stream" });
+    const url = window.URL.createObjectURL(safeBlob);
+    const link = document.createElement("a");
+    link.href = url;
+    const ext = contentType.includes("text/html") ? ".html" : ".bin";
+    link.download = `${invoiceNumber}${ext}`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => window.URL.revokeObjectURL(url), 1000);
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -1680,7 +1708,11 @@ function filterLedgerRows(rows, filters) {
 }
 
 function csvCell(value) {
-  const s = value === null || value === undefined ? "" : String(value);
+  let s = value === null || value === undefined ? "" : String(value);
+  // Neutralize CSV formula injection (=, +, -, @, tab, CR) on non-numeric text cells.
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(?:[.,]\d+)?$/.test(s)) {
+    s = "'" + s;
+  }
   return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

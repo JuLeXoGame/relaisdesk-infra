@@ -656,6 +656,9 @@ func SelfUpdateApply(info *SelfUpdateInfo, filePath string) error {
 	}
 	switch info.Kind {
 	case kindPortable:
+		if runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(info.ArtifactName), ".dmg") {
+			return selfUpdateApplyMacApp(exe, filePath, info.ArtifactSHA256)
+		}
 		if err := selfUpdateApplyPortable(exe, filePath, info.ArtifactSHA256); err != nil {
 			return err
 		}
@@ -721,6 +724,12 @@ func selfUpdateWindowsSetupWaiter(setupPath, exePath string, pid int, expectedSH
 		return `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
 	}
 	psQuoted := func(p string) string {
+		// Batch files expand %VAR% BEFORE launching PowerShell, even inside
+		// single quotes. Escape % -> %% and strip control newlines/quotes.
+		p = strings.ReplaceAll(p, "%", "%%")
+		p = strings.ReplaceAll(p, "\r", "")
+		p = strings.ReplaceAll(p, "\n", "")
+		p = strings.ReplaceAll(p, `"`, "")
 		return "'" + strings.ReplaceAll(p, "'", "''") + "'"
 	}
 	return "@echo off\r\n" +
@@ -817,7 +826,7 @@ func selfUpdateMacScript(dmgPath, expectedSHA string) string {
 		"EXPECT=" + quoted(strings.ToLower(strings.TrimSpace(expectedSHA))) + "\n" +
 		"GOT=$(shasum -a 256 \"$DMG\" 2>/dev/null | awk '{print $1}')\n" +
 		"[ \"$GOT\" != \"$EXPECT\" ] && exit 9\n" +
-		"MNT=$(hdiutil attach -nobrowse -mountrandom /tmp \"$DMG\" 2>/dev/null | awk '{print $NF}')\n" +
+		"MNT=$(hdiutil attach -nobrowse -mountrandom /tmp \"$DMG\" 2>/dev/null | awk -F '\\t' 'NF>=3 && $NF ~ /^\\// {print $NF; exit}')\n" +
 		"[ -z \"$MNT\" ] && exit 10\n" +
 		"APP=$(ls -d \"$MNT\"/*.app 2>/dev/null | head -1)\n" +
 		"[ -z \"$APP\" ] && { hdiutil detach \"$MNT\" >/dev/null 2>&1; exit 11; }\n" +

@@ -54,6 +54,9 @@ func completeCryptoPayment(db *sql.DB, cfg *config.Config, orderID string, quote
 	}
 	label := cryptopay.AssetLabel(asset)
 	notes := cryptoInvoiceNotes(asset, quote.AmountCrypto, quote.RateEUR, quote.QuotedAt, txid)
+	if order.Status != "pending" && order.Status != "paid" {
+		return fmt.Errorf("état de commande crypto incompatible: %s", order.Status)
+	}
 	claimed, err := dbpkg.MarkCryptoQuotePaidByID(db, quote.ID, txid, sender, confirmations)
 	if err != nil {
 		return err
@@ -198,7 +201,7 @@ func pollOKXAssetDeposits(ctx context.Context, db *sql.DB, cfg *config.Config, s
 			oldest = quote.QuotedAt
 		}
 	}
-	deposits, err := cryptopay.DepositHistory(pollCtx, nil, cfg.OKXBaseURL, creds, asset, fmt.Sprintf("%d", oldest.Add(-5*time.Minute).UnixMilli()))
+	deposits, err := cryptopay.DepositHistory(pollCtx, nil, cfg.OKXBaseURL, creds, asset, fmt.Sprintf("%d", oldest.UnixMilli()))
 	if err != nil {
 		log.Printf("[Crypto] historique des dépôts %s injoignable: %v", asset, err)
 		return
@@ -214,14 +217,24 @@ func pollOKXAssetDeposits(ctx context.Context, db *sql.DB, cfg *config.Config, s
 		if deposit.CCY != asset || deposit.TxID == "" || deposit.DepID == "" {
 			continue
 		}
+		if alreadySeen, seenErr := dbpkg.IsSeenCryptoDeposit(db, deposit.DepID); seenErr != nil {
+			log.Printf("[Crypto] lecture dépôt vu impossible (%s): %v", deposit.DepID, seenErr)
+			continue
+		} else if alreadySeen {
+			continue
+		}
 		match, eligible := cryptopay.MatchOKXDeposit(candidates, deposit, payAddress)
 		if match == nil {
-			if !state.unmatchedLogged["okx:"+deposit.DepID] {
+			newlyQuarantined, qErr := dbpkg.RecordSeenCryptoDeposit(db, deposit.DepID, asset, deposit.TxID, deposit.Amt, "unmatched_manual", "")
+			if qErr != nil {
+				log.Printf("[Crypto] quarantaine dépôt impossible (%s): %v", deposit.DepID, qErr)
+			}
+			if newlyQuarantined || !state.unmatchedLogged["okx:"+deposit.DepID] {
 				state.unmatchedLogged["okx:"+deposit.DepID] = true
 				if eligible > 1 {
 					log.Printf("[Crypto] dépôt %s %s ambigu (%d devis éligibles, %s, traitement manuel requis)", asset, deposit.Amt, eligible, deposit.TxID)
 				} else {
-					log.Printf("[Crypto] dépôt %s %s sans devis (%s, traitement manuel si commande en attente)", asset, deposit.Amt, deposit.TxID)
+					log.Printf("[Crypto] dépôt %s %s sans devis (%s, mis en quarantaine pour traitement manuel)", asset, deposit.Amt, deposit.TxID)
 				}
 			}
 			continue
@@ -233,6 +246,9 @@ func pollOKXAssetDeposits(ctx context.Context, db *sql.DB, cfg *config.Config, s
 		if err != nil {
 			log.Printf("[Crypto] mise en file impossible pour %s: %v", match.OrderID, err)
 			continue
+		}
+		if _, err := dbpkg.RecordSeenCryptoDeposit(db, deposit.DepID, asset, deposit.TxID, deposit.Amt, "matched", match.OrderID); err != nil {
+			log.Printf("[Crypto] enregistrement dépôt apparié impossible (%s): %v", deposit.DepID, err)
 		}
 		if queued {
 			log.Printf("[Crypto] dépôt %s détecté pour %s (%s)", asset, match.OrderID, deposit.TxID)

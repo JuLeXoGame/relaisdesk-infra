@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	dbpkg "database"
@@ -12,6 +13,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -380,8 +382,10 @@ func processManualInvoiceEmail(db *sql.DB, cfg *config.Config, mail *mailer.Mail
 		return err
 	}
 	var pdfBytes []byte
-	if inv.PDFPath != "" && isAllowedInvoicePath(cfg, inv.PDFPath) && fileExists(inv.PDFPath) {
-		pdfBytes, _ = os.ReadFile(inv.PDFPath)
+	if inv.PDFPath != "" && strings.EqualFold(filepath.Ext(inv.PDFPath), ".pdf") && isAllowedInvoicePath(cfg, inv.PDFPath) && fileExists(inv.PDFPath) {
+		if raw, readErr := os.ReadFile(inv.PDFPath); readErr == nil && bytes.HasPrefix(raw, []byte("%PDF-")) {
+			pdfBytes = raw
+		}
 	}
 	if len(pdfBytes) == 0 {
 		pdfPath, generated, err := invoice.GenerateInvoicePDF(cfg.InvoicesDir, inv, "Email Client")
@@ -389,7 +393,9 @@ func processManualInvoiceEmail(db *sql.DB, cfg *config.Config, mail *mailer.Mail
 			return err
 		}
 		pdfBytes = generated
-		_, _ = db.Exec(`UPDATE invoices SET pdf_path = ? WHERE invoice_number = ?`, pdfPath, inv.InvoiceNumber)
+		if !inv.IsManual || inv.PDFPath == "" || strings.EqualFold(filepath.Ext(inv.PDFPath), ".pdf") {
+			_, _ = db.Exec(`UPDATE invoices SET pdf_path = ? WHERE invoice_number = ?`, pdfPath, inv.InvoiceNumber)
+		}
 	}
 	return mail.SendInvoiceEmailWithPDF(inv.CustomerEmail, inv.InvoiceNumber, inv.Plan, inv.AmountTTC, pdfBytes)
 }

@@ -131,8 +131,9 @@ func AdminMarkOrderPaidHandler(db *sql.DB, cfg *config.Config, mail *mailer.Mail
 		}
 
 		alreadyPaid := order.Status == "paid"
-		if !alreadyPaid && (order.Status != "pending" || order.PaymentMethod != "bank_transfer") {
-			writeJSONError(w, "Seule une commande par virement en attente peut être validée", http.StatusConflict)
+		isCryptoOrder := order.PaymentMethod == "crypto_btc" || order.PaymentMethod == "crypto_xrp"
+		if !alreadyPaid && (order.Status != "pending" || (order.PaymentMethod != "bank_transfer" && !isCryptoOrder)) {
+			writeJSONError(w, "Seule une commande par virement ou crypto en attente peut être validée", http.StatusConflict)
 			return
 		}
 
@@ -144,10 +145,14 @@ func AdminMarkOrderPaidHandler(db *sql.DB, cfg *config.Config, mail *mailer.Mail
 			}
 			lic, err = dbpkg.GetLicense(db, order.LicenseID)
 		} else {
+			methodTag := "Virement"
+			if isCryptoOrder {
+				methodTag = "Crypto (manuel)"
+			}
 			if order.OrderKind == "renewal" {
-				lic, err = dbpkg.FulfillPendingRenewalOrder(db, order.OrderID, fmt.Sprintf("Renouvellement Virement %s (%s)", order.OrderID, order.Plan))
+				lic, err = dbpkg.FulfillPendingRenewalOrder(db, order.OrderID, fmt.Sprintf("Renouvellement %s %s (%s)", methodTag, order.OrderID, order.Plan))
 			} else {
-				lic, err = dbpkg.FulfillPendingOrder(db, order.OrderID, fmt.Sprintf("Validation Virement %s (%s)", order.OrderID, order.Plan))
+				lic, err = dbpkg.FulfillPendingOrder(db, order.OrderID, fmt.Sprintf("Validation %s %s (%s)", methodTag, order.OrderID, order.Plan))
 			}
 		}
 		if err != nil || lic == nil {
@@ -155,17 +160,41 @@ func AdminMarkOrderPaidHandler(db *sql.DB, cfg *config.Config, mail *mailer.Mail
 			return
 		}
 
-		paymentLabel := "Virement Bancaire"
-		if order.PaymentMethod == "stripe" {
-			paymentLabel = "Carte Bancaire (Stripe)"
+		label := paymentLabel(order)
+		notes := fmt.Sprintf("Paiement commande %s", order.OrderID)
+		var cryptoQuote *dbpkg.CryptoQuote
+		if isCryptoOrder {
+			if q, qErr := dbpkg.GetCryptoQuoteByOrderID(db, order.OrderID); qErr == nil && q != nil {
+				cryptoQuote = q
+				txRef := q.TxID
+				if txRef == "" {
+					txRef = "validation manuelle"
+				}
+				notes = cryptoInvoiceNotes(q.Asset, q.AmountCrypto, q.RateEUR, q.QuotedAt, txRef)
+				if !alreadyPaid {
+					_, _ = dbpkg.MarkCryptoQuotePaidByID(db, q.ID, txRef, q.Sender, 1)
+					_ = dbpkg.ExpireCryptoQuotesForOrder(db, order.OrderID)
+				}
+			}
 		}
 		createdInv, _, err := ensureOrderInvoice(
-			db, cfg, order, paymentLabel, fmt.Sprintf("Paiement commande %s", order.OrderID),
+			db, cfg, order, label, notes,
 		)
 		if err != nil {
 			log.Printf("[Admin Orders] Erreur facture pour commande %s: %v", order.OrderID, err)
 			writeJSONError(w, "Commande payée, mais la facture n'a pas pu être générée; réessayez", http.StatusInternalServerError)
 			return
+		}
+		if isCryptoOrder && cryptoQuote != nil && !alreadyPaid {
+			txRef := cryptoQuote.TxID
+			if txRef == "" {
+				txRef = "validation-manuelle"
+			}
+			_ = dbpkg.RecordCryptoPayment(db, &dbpkg.CryptoPayment{
+				OrderID: order.OrderID, InvoiceNumber: createdInv.InvoiceNumber, Asset: cryptoQuote.Asset,
+				AmountCrypto: cryptoQuote.AmountCrypto, RateEUR: cryptoQuote.RateEUR, RateAt: cryptoQuote.QuotedAt,
+				TxID: txRef, Sender: cryptoQuote.Sender,
+			})
 		}
 		if err := EnqueueOrderDeliveryEmail(db, order.OrderID, deliveryKeyFor(order, lic.LicenseKey)); err != nil {
 			log.Printf("[Admin Orders] Notifications non mises en file pour commande %s: %v", order.OrderID, err)

@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -39,6 +41,35 @@ func createCryptoQuote(ctx context.Context, db *sql.DB, cfg *config.Config, orde
 		return nil, err
 	}
 	now := time.Now().UTC()
+	// Avoid exact-amount collisions on the shared OKX deposit address when
+	// another customer already has an open quote at the same amount: bump by a
+	// unique tiny sub-unit offset (satoshis/drops) so exact matching always
+	// resolves cleanly without DoS or cross-order ambiguity.
+	if openQuotes, listErr := dbpkg.ListOpenCryptoQuotes(db, asset, now.Add(-24*time.Hour), 200); listErr == nil {
+		taken := make(map[string]bool, len(openQuotes))
+		for _, oq := range openQuotes {
+			if oq.OrderID != order.OrderID {
+				taken[oq.AmountCrypto] = true
+			}
+		}
+		if taken[amount] {
+			maxOffset := int64(999)
+			if asset == cryptopay.AssetXRP {
+				maxOffset = 9999
+			}
+			for attempt := 0; attempt < 32; attempt++ {
+				n, randErr := rand.Int(rand.Reader, big.NewInt(maxOffset))
+				if randErr != nil {
+					break
+				}
+				candidate, addErr := cryptopay.AddSubUnits(amount, decimals, n.Int64()+1)
+				if addErr == nil && !taken[candidate] {
+					amount = candidate
+					break
+				}
+			}
+		}
+	}
 	expiresAt := now.Add(cfg.CryptoQuoteTTL())
 	quote := &dbpkg.CryptoQuote{
 		OrderID:      order.OrderID,
@@ -152,14 +183,24 @@ func CryptoQuoteRefreshHandler(db *sql.DB, cfg *config.Config) http.HandlerFunc 
 			writeJSONError(w, "Commande déjà traitée", http.StatusConflict)
 			return
 		}
+		now := time.Now().UTC()
+		if order.ExpiresAt != nil && !order.ExpiresAt.After(now) {
+			writeJSONError(w, "Commande expirée ; veuillez passer une nouvelle commande", http.StatusConflict)
+			return
+		}
 		asset, err := cryptopay.AssetForPaymentMethod(order.PaymentMethod)
 		if err != nil || !cfg.CryptoAssetConfigured(asset) {
 			writeJSONError(w, "Devis crypto indisponible pour le moment", http.StatusServiceUnavailable)
 			return
 		}
 		if existing, err := dbpkg.GetCryptoQuoteByOrderID(db, orderID); err == nil && existing != nil &&
-			existing.Status == "pending" && time.Now().UTC().Before(existing.ExpiresAt) {
+			existing.Status == "pending" && now.Before(existing.ExpiresAt) {
 			writeJSONError(w, "Un devis est déjà en cours pour cette commande", http.StatusConflict)
+			return
+		}
+		if err := dbpkg.ExtendOrderExpiryForCrypto(db, orderID, now.Add(cfg.CryptoQuoteTTL()+24*time.Hour)); err != nil {
+			log.Printf("[Crypto] prolongation expiration commande impossible pour %s: %v", orderID, err)
+			writeJSONError(w, "Devis crypto indisponible pour le moment", http.StatusServiceUnavailable)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)

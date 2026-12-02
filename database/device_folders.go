@@ -246,19 +246,43 @@ func MoveDeviceFolder(db *sql.DB, customerID int64, licenseID, folderID, newPare
 	}
 	licenseID = strings.ToUpper(strings.TrimSpace(licenseID))
 
-	allFolders, err := ListDeviceFolders(db, customerID, licenseID)
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	byID := make(map[string]DeviceFolder, len(allFolders))
-	for _, f := range allFolders {
-		byID[f.FolderID] = f
+	defer tx.Rollback()
+
+	var rows *sql.Rows
+	if licenseID != "" {
+		rows, err = tx.Query(`SELECT folder_id, parent_folder_id FROM device_folders WHERE license_id = ?`, licenseID)
+	} else if customerID > 0 {
+		rows, err = tx.Query(`SELECT folder_id, parent_folder_id FROM device_folders WHERE customer_id = ?`, customerID)
+	} else {
+		return ErrFolderNotFound
 	}
-	target, ok := byID[folderID]
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]string)
+	for rows.Next() {
+		var fID, pID string
+		if err := rows.Scan(&fID, &pID); err != nil {
+			rows.Close()
+			return err
+		}
+		byID[fID] = pID
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	currentParent, ok := byID[folderID]
 	if !ok {
 		return ErrFolderNotFound
 	}
-	if newParentID == target.ParentFolderID {
+	if newParentID == currentParent {
 		return nil
 	}
 	if newParentID == folderID {
@@ -268,32 +292,32 @@ func MoveDeviceFolder(db *sql.DB, customerID int64, licenseID, folderID, newPare
 		if _, ok := byID[newParentID]; !ok {
 			return ErrFolderNotFound
 		}
+		visited := map[string]bool{folderID: true}
 		for current := newParentID; current != ""; {
-			if current == folderID {
+			if visited[current] {
 				return ErrFolderCycle
 			}
-			next, ok := byID[current]
+			visited[current] = true
+			nextParent, ok := byID[current]
 			if !ok {
 				break
 			}
-			current = next.ParentFolderID
+			current = nextParent
 		}
 	}
 
 	now := time.Now().UTC()
 	var res sql.Result
 	if licenseID != "" {
-		res, err = db.Exec(`
+		res, err = tx.Exec(`
 			UPDATE device_folders SET parent_folder_id = ?, updated_at = ?
 			WHERE folder_id = ? AND license_id = ?
 		`, newParentID, now, folderID, licenseID)
-	} else if customerID > 0 {
-		res, err = db.Exec(`
+	} else {
+		res, err = tx.Exec(`
 			UPDATE device_folders SET parent_folder_id = ?, updated_at = ?
 			WHERE folder_id = ? AND customer_id = ?
 		`, newParentID, now, folderID, customerID)
-	} else {
-		return ErrFolderNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("erreur déplacement dossier: %w", err)
@@ -302,7 +326,7 @@ func MoveDeviceFolder(db *sql.DB, customerID int64, licenseID, folderID, newPare
 	if n == 0 {
 		return ErrFolderNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // DeleteDeviceFolder supprime un dossier et tous ses sous-dossiers récursivement.

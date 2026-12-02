@@ -843,7 +843,7 @@ func historyPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 			}
 			actions := []fyne.CanvasObject{}
 			switch item.Status {
-			case "open":
+			case "planned", "client_ready":
 				actions = append(actions, historyActionButton(T("history_start_btn"), item, "start", panelID, relaunch))
 				actions = append(actions, historyActionButton(T("history_cancel_btn"), item, "cancel", panelID, relaunch))
 			case "in_progress":
@@ -1151,19 +1151,21 @@ func servicesPanel(panelID int, relaunch func(int), relaunchSilent func(int)) fy
 				})
 				actions = append(actions, checkoutBtn)
 			}
-			if !work.Paid && work.State != "finished" && work.State != "cancelled" && work.CheckoutURL == "" {
-				finishBtn := widget.NewButton(T("services_finish_btn"), func() {
-					serviceWorkAction(work.ID, "finish", panelID, relaunch)
-				})
-				cancelBtn := widget.NewButton(T("services_cancel_btn"), func() {
-					serviceWorkAction(work.ID, "cancel", panelID, relaunch)
-				})
-				actions = append(actions, finishBtn, cancelBtn)
-			} else if !work.Paid && work.CheckoutURL == "" && work.State == "prepared" {
-				cancelBtn := widget.NewButton(T("services_cancel_btn"), func() {
-					serviceWorkAction(work.ID, "cancel", panelID, relaunch)
-				})
-				actions = append(actions, cancelBtn)
+			if !work.Paid && work.CheckoutURL == "" && work.State != "cancelled" {
+				if work.Mode == "hourly" && work.State != "finished" {
+					finishBtn := widget.NewButton(T("services_finish_btn"), func() {
+						serviceWorkAction(work.ID, "finish", panelID, relaunch)
+					})
+					cancelBtn := widget.NewButton(T("services_cancel_btn"), func() {
+						serviceWorkAction(work.ID, "cancel", panelID, relaunch)
+					})
+					actions = append(actions, finishBtn, cancelBtn)
+				} else if work.State == "prepared" {
+					cancelBtn := widget.NewButton(T("services_cancel_btn"), func() {
+						serviceWorkAction(work.ID, "cancel", panelID, relaunch)
+					})
+					actions = append(actions, cancelBtn)
+				}
 			}
 			if len(actions) > 0 {
 				row.Add(container.NewHBox(actions...))

@@ -327,6 +327,15 @@ func writeBackupManifest(outDir string, latest []string, mirrored bool, retentio
 	if err != nil {
 		return err
 	}
+	previous := map[string]backupManifestEntry{}
+	if existingBytes, err := os.ReadFile(filepath.Join(outDir, "manifest.json")); err == nil {
+		var prevManifest backupManifest
+		if json.Unmarshal(existingBytes, &prevManifest) == nil {
+			for _, item := range prevManifest.Backups {
+				previous[item.File] = item
+			}
+		}
+	}
 	fresh := make(map[string]bool, len(latest))
 	for _, name := range latest {
 		fresh[name] = true
@@ -345,13 +354,21 @@ func writeBackupManifest(outDir string, latest []string, mirrored bool, retentio
 		if err != nil {
 			return err
 		}
+		verified := fresh[name]
+		isMirrored := fresh[name] && mirrored
+		if !verified {
+			if prev, ok := previous[name]; ok && prev.SHA256 == digest {
+				verified = prev.Verified
+				isMirrored = prev.Mirrored
+			}
+		}
 		manifest.Backups = append(manifest.Backups, backupManifestEntry{
 			File:      name,
 			Size:      info.Size(),
 			SHA256:    digest,
 			CreatedAt: info.ModTime().UTC().Format(time.RFC3339),
-			Verified:  fresh[name],
-			Mirrored:  fresh[name] && mirrored,
+			Verified:  verified,
+			Mirrored:  isMirrored,
 		})
 	}
 	slices.SortFunc(manifest.Backups, func(a, b backupManifestEntry) int { return strings.Compare(a.File, b.File) })

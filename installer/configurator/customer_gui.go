@@ -259,24 +259,22 @@ func centeredCardScroll(card fyne.CanvasObject) fyne.CanvasObject {
 	return container.NewHBox(layout.NewSpacer(), scroll, layout.NewSpacer())
 }
 
-var errorURLPattern = regexp.MustCompile(`https?://[^\s<>"')\]]+`)
+var errorURLPattern = regexp.MustCompile(`https://[^\s<>"')\]]+`)
 
-// errorURLs extrait les liens http(s) d'un message d'erreur (dédupliqués,
-// ponctuation finale retirée, hôte requis).
+// errorURLs extrait les liens https autorisés d'un message d'erreur (dédupliqués,
+// ponctuation finale retirée, domaine vérifié).
 func errorURLs(msg string) []string {
 	raw := errorURLPattern.FindAllString(msg, -1)
 	seen := map[string]bool{}
 	out := []string{}
 	for _, u := range raw {
 		u = strings.TrimRight(u, ".,;:!?")
-		if u == "" || seen[u] {
+		safe, err := validateExternalBrowserURL(u)
+		if err != nil || seen[safe] {
 			continue
 		}
-		if parsed, err := url.Parse(u); err != nil || parsed.Host == "" {
-			continue
-		}
-		seen[u] = true
-		out = append(out, u)
+		seen[safe] = true
+		out = append(out, safe)
 	}
 	return out
 }
@@ -477,7 +475,10 @@ func customer2FAPanel(challengeToken, email string, emailCodeAllowed bool, panel
 		})
 		form.Add(mailBtn)
 	}
-	backBtn := widget.NewButton(T("totp_back_btn"), func() { relaunch(panelID) })
+	backBtn := widget.NewButton(T("totp_back_btn"), func() {
+		clearCustomerPending()
+		relaunch(panelID)
+	})
 	form.Add(backBtn)
 	card := createCardBox(container.NewPadded(form), customerCardBorder, customerCardFill)
 	return centeredCardScroll(card)

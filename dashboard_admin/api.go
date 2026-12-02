@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -297,10 +298,10 @@ func GetFinancials(token string) (*AdminFinancials, error) {
 func ListLicenses(token string, unmask bool, status, email string) ([]AdminLicense, error) {
 	path := fmt.Sprintf("/api/v1/admin/licences?unmask=%t&limit=500", unmask)
 	if status != "" {
-		path += "&status=" + status
+		path += "&status=" + url.QueryEscape(status)
 	}
 	if email != "" {
-		path += "&email=" + email
+		path += "&email=" + url.QueryEscape(email)
 	}
 
 	var resp struct {
@@ -324,12 +325,12 @@ func CreateLicense(token string, req CreateLicenseReq) (*AdminLicense, error) {
 
 func ExtendLicense(token string, licenseID string, days int) error {
 	payload := map[string]int{"days": days}
-	return doAdminReq(http.MethodPost, "/api/v1/admin/licences/"+licenseID+"/extend", token, payload, nil)
+	return doAdminReq(http.MethodPost, "/api/v1/admin/licences/"+url.PathEscape(licenseID)+"/extend", token, payload, nil)
 }
 
 func RevokeLicense(token string, licenseID string, reason string) error {
 	payload := map[string]string{"reason": reason}
-	return doAdminReq(http.MethodPost, "/api/v1/admin/licences/"+licenseID+"/revoke", token, payload, nil)
+	return doAdminReq(http.MethodPost, "/api/v1/admin/licences/"+url.PathEscape(licenseID)+"/revoke", token, payload, nil)
 }
 
 func ListOrders(token string) ([]AdminOrder, error) {
@@ -344,15 +345,15 @@ func ListOrders(token string) ([]AdminOrder, error) {
 }
 
 func MarkOrderPaid(token string, orderID string) error {
-	return doAdminReq(http.MethodPost, "/api/v1/admin/orders/"+orderID+"/mark-paid", token, nil, nil)
+	return doAdminReq(http.MethodPost, "/api/v1/admin/orders/"+url.PathEscape(orderID)+"/mark-paid", token, nil, nil)
 }
 
 func RetryOrderFulfillment(token string, orderID string) error {
-	return doAdminReq(http.MethodPost, "/api/v1/admin/orders/"+orderID+"/retry-fulfillment", token, nil, nil)
+	return doAdminReq(http.MethodPost, "/api/v1/admin/orders/"+url.PathEscape(orderID)+"/retry-fulfillment", token, nil, nil)
 }
 
 func DeleteOrder(token string, orderID string) error {
-	return doAdminReq(http.MethodDelete, "/api/v1/admin/orders/"+orderID, token, nil, nil)
+	return doAdminReq(http.MethodDelete, "/api/v1/admin/orders/"+url.PathEscape(orderID), token, nil, nil)
 }
 
 func ListAlerts(token string) ([]AdminAlert, error) {
@@ -378,12 +379,12 @@ func ListInvoices(token string) ([]AdminInvoice, error) {
 }
 
 func DeleteInvoice(token string, invoiceNumber string) error {
-	return doAdminReq(http.MethodDelete, "/api/v1/admin/invoices/"+invoiceNumber, token, nil, nil)
+	return doAdminReq(http.MethodDelete, "/api/v1/admin/invoices/"+url.PathEscape(invoiceNumber), token, nil, nil)
 }
 
 func CreateCreditNote(token string, invoiceNumber string, reason string) error {
 	payload := map[string]string{"reason": reason}
-	return doAdminReq(http.MethodPost, "/api/v1/admin/invoices/"+invoiceNumber+"/credit-note", token, payload, nil)
+	return doAdminReq(http.MethodPost, "/api/v1/admin/invoices/"+url.PathEscape(invoiceNumber)+"/credit-note", token, payload, nil)
 }
 
 type AdminDeviceItem struct {
@@ -459,18 +460,18 @@ func UpdateAdminFolder(token, folderID, name string) error {
 	payload := map[string]string{
 		"name": strings.TrimSpace(name),
 	}
-	return doAdminReq(http.MethodPut, "/api/v1/technician/device-folders/"+folderID, token, payload, nil)
+	return doAdminReq(http.MethodPut, "/api/v1/technician/device-folders/"+url.PathEscape(folderID), token, payload, nil)
 }
 
 func DeleteAdminFolder(token, folderID string) error {
-	return doAdminReq(http.MethodDelete, "/api/v1/technician/device-folders/"+folderID, token, nil, nil)
+	return doAdminReq(http.MethodDelete, "/api/v1/technician/device-folders/"+url.PathEscape(folderID), token, nil, nil)
 }
 
 func UpdateAdminDeviceFolder(token, deviceID, folderID string) error {
 	payload := map[string]string{
 		"folder_id": strings.TrimSpace(folderID),
 	}
-	return doAdminReq(http.MethodPut, "/api/v1/technician/devices/"+deviceID, token, payload, nil)
+	return doAdminReq(http.MethodPut, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, payload, nil)
 }
 
 func GenerateAdminPermanentCode(token, alias, notes string) (string, error) {
@@ -491,7 +492,7 @@ func GenerateAdminPermanentCode(token, alias, notes string) (string, error) {
 }
 
 func DeleteAdminDevice(token, deviceID string) error {
-	return doAdminReq(http.MethodDelete, "/api/v1/technician/devices/"+deviceID, token, nil, nil)
+	return doAdminReq(http.MethodDelete, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, nil, nil)
 }
 
 

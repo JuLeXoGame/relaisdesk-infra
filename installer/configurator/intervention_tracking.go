@@ -285,7 +285,6 @@ func (b *interventionBridge) cancelBeforeLaunch() {
 	if b == nil {
 		return
 	}
-	_ = technicianCancelIntervention(b.token, b.work)
 	b.stop()
 }
 
@@ -299,10 +298,10 @@ func (b *interventionBridge) stop() {
 		return
 	}
 	b.stopped = true
-	connected, finalized := b.connected, b.finalized
+	connected, finalized, finalizing := b.connected, b.finalized, b.finalizing
 	token, interventionID := b.token, b.work
 	b.mu.Unlock()
-	if !finalized {
+	if !finalized && !finalizing {
 		// The engine never delivered its final event (it may have exited
 		// before flushing, or the application is quitting): settle the
 		// fiche instead of leaving it open forever.

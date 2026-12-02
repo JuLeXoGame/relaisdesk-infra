@@ -58,9 +58,11 @@ type OKXDeposit struct {
 }
 
 // DepositHistory fetches the successful (state=2) deposits of a currency
-// newer than afterMillis (ms epoch, "" for no bound), following pagination
-// internally. Only credited deposits are ever returned by the matcher.
-func DepositHistory(ctx context.Context, client *http.Client, baseURL string, creds OKXCredentials, ccy string, afterMillis string) ([]OKXDeposit, error) {
+// with timestamp >= sinceMillis (ms epoch, "" for no lower bound), following
+// OKX v5 descending pagination internally (page 0 without `after` fetches the
+// most recent deposits; subsequent pages pass `after=<oldest.Ts>` to walk
+// backward until rows drop below sinceMillis).
+func DepositHistory(ctx context.Context, client *http.Client, baseURL string, creds OKXCredentials, ccy string, sinceMillis string) ([]OKXDeposit, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -68,16 +70,26 @@ func DepositHistory(ctx context.Context, client *http.Client, baseURL string, cr
 	if base == "" || !creds.Complete() {
 		return nil, fmt.Errorf("configuration OKX incomplète")
 	}
-	if strings.ToUpper(strings.TrimSpace(ccy)) != AssetBTC && strings.ToUpper(strings.TrimSpace(ccy)) != AssetXRP {
+	upperCCY := strings.ToUpper(strings.TrimSpace(ccy))
+	if upperCCY != AssetBTC && upperCCY != AssetXRP {
 		return nil, fmt.Errorf("actif crypto invalide")
 	}
+	var minTs int64
+	if raw := strings.TrimSpace(sinceMillis); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 0 {
+			return nil, fmt.Errorf("horodatage OKX invalide")
+		}
+		minTs = parsed
+	}
 	var out []OKXDeposit
-	after := strings.TrimSpace(afterMillis)
+	seen := make(map[string]bool)
+	cursorAfter := ""
 	// Few deposits a day: cap pagination well above any realistic volume.
 	for page := 0; page < 5; page++ {
-		query := "ccy=" + strings.ToUpper(strings.TrimSpace(ccy)) + "&state=2&limit=100"
-		if after != "" {
-			query += "&after=" + after
+		query := "ccy=" + upperCCY + "&state=2&limit=100"
+		if cursorAfter != "" {
+			query += "&after=" + cursorAfter
 		}
 		path := "/api/v5/asset/deposit-history?" + query
 		body, err := signedOKXGet(ctx, client, base, creds, path)
@@ -107,28 +119,40 @@ func DepositHistory(ctx context.Context, client *http.Client, baseURL string, cr
 		if len(decoded.Data) == 0 {
 			break
 		}
+		reachedCutoff := false
+		var oldestTs int64
 		for _, row := range decoded.Data {
 			ts, err := strconv.ParseInt(strings.TrimSpace(row.Ts), 10, 64)
 			if err != nil || ts <= 0 {
 				continue
 			}
-			if strings.TrimSpace(row.State) != "2" || strings.TrimSpace(row.DepID) == "" {
+			if oldestTs == 0 || ts < oldestTs {
+				oldestTs = ts
+			}
+			if minTs > 0 && ts < minTs {
+				reachedCutoff = true
 				continue
 			}
+			depID := strings.TrimSpace(row.DepID)
+			if strings.TrimSpace(row.State) != "2" || depID == "" || seen[depID] {
+				continue
+			}
+			seen[depID] = true
 			out = append(out, OKXDeposit{
 				CCY: strings.ToUpper(strings.TrimSpace(row.CCY)), Amt: strings.TrimSpace(row.Amt),
 				From: strings.TrimSpace(row.From), To: strings.TrimSpace(row.To),
 				TxID: strings.TrimSpace(row.TxID), TsMillis: ts,
-				State: strings.TrimSpace(row.State), DepID: strings.TrimSpace(row.DepID),
+				State: strings.TrimSpace(row.State), DepID: depID,
 			})
 		}
-		if len(decoded.Data) < 100 {
+		if reachedCutoff || len(decoded.Data) < 100 || oldestTs <= 0 {
 			break
 		}
-		after = strings.TrimSpace(decoded.Data[len(decoded.Data)-1].Ts)
-		if after == "" {
+		nextAfter := strconv.FormatInt(oldestTs, 10)
+		if nextAfter == cursorAfter {
 			break
 		}
+		cursorAfter = nextAfter
 	}
 	return out, nil
 }
@@ -156,6 +180,7 @@ func VerifyDepositAddress(ctx context.Context, client *http.Client, baseURL stri
 			Addr     string `json:"addr"`
 			Tag      string `json:"tag"`
 			Memo     string `json:"memo"`
+			Chain    string `json:"chain"`
 			Selected bool   `json:"selected"`
 		} `json:"data"`
 	}
@@ -165,8 +190,42 @@ func VerifyDepositAddress(ctx context.Context, client *http.Client, baseURL stri
 	if decoded.Code != "0" || len(decoded.Data) == 0 {
 		return fmt.Errorf("adresse de dépôt OKX indisponible (%s %s)", decoded.Code, decoded.Msg)
 	}
-	chosen := decoded.Data[0]
-	for _, row := range decoded.Data {
+	upperCCY := strings.ToUpper(strings.TrimSpace(ccy))
+	expectedChain := ""
+	switch upperCCY {
+	case AssetBTC:
+		expectedChain = "BTC-Bitcoin"
+	case AssetXRP:
+		expectedChain = "XRP-Ripple"
+	}
+	// Filter to the canonical chain when OKX returns multiple networks (e.g. Lightning / TRC20 / ERC20).
+	candidates := decoded.Data
+	if expectedChain != "" {
+		var filtered []struct {
+			Addr     string `json:"addr"`
+			Tag      string `json:"tag"`
+			Memo     string `json:"memo"`
+			Chain    string `json:"chain"`
+			Selected bool   `json:"selected"`
+		}
+		hasAnyChain := false
+		for _, row := range decoded.Data {
+			if strings.TrimSpace(row.Chain) != "" {
+				hasAnyChain = true
+				if strings.EqualFold(strings.TrimSpace(row.Chain), expectedChain) {
+					filtered = append(filtered, row)
+				}
+			}
+		}
+		if hasAnyChain {
+			if len(filtered) == 0 {
+				return fmt.Errorf("chaîne de dépôt %s (%s) introuvable sur le compte OKX", upperCCY, expectedChain)
+			}
+			candidates = filtered
+		}
+	}
+	chosen := candidates[0]
+	for _, row := range candidates {
 		if row.Selected {
 			chosen = row
 			break
@@ -175,12 +234,12 @@ func VerifyDepositAddress(ctx context.Context, client *http.Client, baseURL stri
 	if strings.TrimSpace(chosen.Addr) != strings.TrimSpace(expectedAddress) {
 		return fmt.Errorf("adresse de dépôt %s configurée différente du compte OKX", ccy)
 	}
-	if strings.ToUpper(strings.TrimSpace(ccy)) == AssetXRP && strings.TrimSpace(expectedTag) != "" {
+	if upperCCY == AssetXRP && strings.TrimSpace(expectedTag) != "" {
 		got := strings.TrimSpace(chosen.Tag)
 		if got == "" {
 			got = strings.TrimSpace(chosen.Memo)
 		}
-		if got != "" && got != strings.TrimSpace(expectedTag) {
+		if got == "" || got != strings.TrimSpace(expectedTag) {
 			return fmt.Errorf("tag de dépôt XRP configuré différent du compte OKX")
 		}
 	}
@@ -248,10 +307,7 @@ func MatchOKXDeposit(quotes []MatchQuote, deposit OKXDeposit, payAddress string)
 		return nil, 0
 	}
 	depTime := time.UnixMilli(deposit.TsMillis)
-	const (
-		clockSkew = 5 * time.Minute
-		grace     = 24 * time.Hour
-	)
+	const grace = 24 * time.Hour
 	var eligible []*MatchQuote
 	for i := range quotes {
 		quote := &quotes[i]
@@ -265,7 +321,10 @@ func MatchOKXDeposit(quotes []MatchQuote, deposit OKXDeposit, payAddress string)
 		if !withinOverpayTolerance(depAmount, expected) {
 			continue
 		}
-		if depTime.Before(quote.QuotedAt.Add(-clockSkew)) {
+		// Never match a deposit recorded before the quote was issued (both
+		// timestamps come from OKX servers, so negative skew would allow a
+		// later quote to steal an earlier unmatched deposit).
+		if depTime.Before(quote.QuotedAt) {
 			continue
 		}
 		if depTime.After(quote.ExpiresAt.Add(grace)) {
@@ -295,12 +354,51 @@ func MatchOKXDeposit(quotes []MatchQuote, deposit OKXDeposit, payAddress string)
 	return nil, len(eligible) // ambiguous: manual review, never auto-pay
 }
 
-// withinOverpayTolerance reports whether dep pays expected with at most a 2%
-// overpayment (dep <= expected * 51/50, exact rational arithmetic). Beyond
-// that, the deposit needs manual review instead of auto-paying the oldest
-// eligible quote.
+// withinOverpayTolerance reports whether dep pays expected with at most a 0.25%
+// overpayment (dep <= expected * 401/400, exact rational arithmetic), strictly
+// below the minimum adjacent pricing-tier step so two different plans cannot
+// collide on a shared deposit address.
 func withinOverpayTolerance(dep, expected *big.Rat) bool {
-	fiftyOne := big.NewRat(51, 50)
-	limit := new(big.Rat).Mul(expected, fiftyOne)
+	limit := new(big.Rat).Mul(expected, big.NewRat(401, 400))
 	return dep.Cmp(limit) <= 0
+}
+
+// QuotesOverlap reports whether two crypto quote decimal amounts fall within
+// the matcher's overpay tolerance of each other (in either direction).
+func QuotesOverlap(a, b string) bool {
+	ra, okA := new(big.Rat).SetString(strings.TrimSpace(a))
+	rb, okB := new(big.Rat).SetString(strings.TrimSpace(b))
+	if !okA || !okB || ra.Sign() <= 0 || rb.Sign() <= 0 {
+		return false
+	}
+	if ra.Cmp(rb) <= 0 {
+		return withinOverpayTolerance(rb, ra)
+	}
+	return withinOverpayTolerance(ra, rb)
+}
+
+// AddSubUnits adds extraUnits (e.g. satoshis or drops) to an exact decimal
+// amount string with the given decimal precision.
+func AddSubUnits(amount string, decimals int, extraUnits int64) (string, error) {
+	if extraUnits < 0 || decimals < 0 || decimals > 18 {
+		return "", fmt.Errorf("ajustement crypto invalide")
+	}
+	base, ok := new(big.Rat).SetString(strings.TrimSpace(amount))
+	if !ok || base.Sign() <= 0 {
+		return "", fmt.Errorf("montant crypto invalide")
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(decimals)), nil)
+	scaled := new(big.Rat).Mul(base, new(big.Rat).SetInt(scale))
+	units := new(big.Int).Quo(scaled.Num(), scaled.Denom())
+	if new(big.Int).Rem(scaled.Num(), scaled.Denom()).Sign() != 0 {
+		units.Add(units, big.NewInt(1))
+	}
+	units.Add(units, big.NewInt(extraUnits))
+	whole := new(big.Int).Quo(units, scale)
+	frac := new(big.Int).Rem(units, scale)
+	fracStr := frac.String()
+	if len(fracStr) < decimals {
+		fracStr = strings.Repeat("0", decimals-len(fracStr)) + fracStr
+	}
+	return whole.String() + "." + fracStr, nil
 }

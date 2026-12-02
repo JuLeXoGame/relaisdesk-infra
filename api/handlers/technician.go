@@ -76,6 +76,7 @@ func TechnicianLoginHandler(db *sql.DB, settings ServerSettings) http.HandlerFun
 		}
 
 		if authRes.Requires2FA {
+			middleware.MarkAuthPending(r)
 			log.Printf("[TechnicianLogin] 2FA requis pour %s", MaskLicenseID(authRes.LicenseID))
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{
@@ -148,18 +149,20 @@ func TechnicianGoogleLoginHandler(db *sql.DB, settings ServerSettings, expectedC
 		if err != nil {
 			log.Printf("[TechnicianGoogleLogin] échec pour %s: %v", info.Email, err)
 			time.Sleep(300 * time.Millisecond)
-			writeJSONError(w, err.Error(), http.StatusUnauthorized)
+			writeJSONError(w, "Échec de l'authentification Google ou aucune licence active associée", http.StatusUnauthorized)
 			return
 		}
 
 		if authRes.Requires2FA {
+			middleware.MarkAuthPending(r)
 			log.Printf("[TechnicianGoogleLogin] 2FA requis pour %s", MaskLicenseID(authRes.LicenseID))
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{
-				"valid":           true,
-				"requires_2fa":    true,
-				"challenge_token": authRes.ChallengeToken,
-				"license_id":      authRes.LicenseID,
+				"valid":              true,
+				"requires_2fa":       true,
+				"challenge_token":    authRes.ChallengeToken,
+				"license_id":         authRes.LicenseID,
+				"email_code_allowed": false,
 			})
 			return
 		}
@@ -271,7 +274,11 @@ func Technician2FASendEmailCodeHandler(db *sql.DB, mail *mailer.Mailer) http.Han
 
 		code, email, err := dbpkg.SendTechnician2FAEmailCode(db, req.ChallengeToken)
 		if err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			status := http.StatusUnauthorized
+			if strings.Contains(err.Error(), "patienter") {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, err.Error(), status)
 			return
 		}
 

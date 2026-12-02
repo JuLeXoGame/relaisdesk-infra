@@ -125,11 +125,13 @@ func AdminLoginHandler(db *sql.DB, adminToken string) http.HandlerFunc {
 			}
 
 			if authRes.Requires2FA {
+				middleware.MarkAuthPending(r)
 				writeJSON(w, http.StatusOK, map[string]any{
-					"valid":           false,
-					"requires_2fa":    true,
-					"challenge_token": authRes.ChallengeToken,
-					"email":           lic.Email,
+					"valid":              false,
+					"requires_2fa":       true,
+					"challenge_token":    authRes.ChallengeToken,
+					"email":              lic.Email,
+					"email_code_allowed": false,
 				})
 				return
 			}
@@ -155,13 +157,14 @@ func AdminLoginHandler(db *sql.DB, adminToken string) http.HandlerFunc {
 			}
 
 			if middleware.IsAdminLicense(lic) {
-				auth, _, err := dbpkg.ValidateTechnicianCredentialsWith2FA(db, lic.LicenseID, req.LicenseKey, code)
+				auth, _, err := dbpkg.ValidateTechnicianCredentialsWith2FA(db, lic.LicenseID, strings.TrimSpace(req.LicenseKey), code)
 				if err != nil {
 					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Authentification refusée"})
 					return
 				}
 				if auth.Requires2FA {
-					writeJSON(w, http.StatusOK, map[string]any{"valid": false, "requires_2fa": true, "challenge_token": auth.ChallengeToken})
+					middleware.MarkAuthPending(r)
+					writeJSON(w, http.StatusOK, map[string]any{"valid": false, "requires_2fa": true, "challenge_token": auth.ChallengeToken, "email_code_allowed": false})
 					return
 				}
 				auditLog(r, "ADMIN LOGIN", "licence login success, licence "+MaskLicenseID(lic.LicenseID))
@@ -283,7 +286,7 @@ func AdminFinancialsHandler(db *sql.DB) http.HandlerFunc {
 			SELECT max_connections, notes
 			FROM licences
 			WHERE status = 'active'
-			  AND expires_at > CURRENT_TIMESTAMP
+			  AND julianday(expires_at) > julianday('now')
 			  AND UPPER(TRIM(COALESCE(notes, ''))) != 'ADMIN'
 		`)
 

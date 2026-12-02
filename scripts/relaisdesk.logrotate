@@ -6,6 +6,6 @@
     notifempty
     compress
     delaycompress
+    copytruncate
     su root root
-    create 0640 relaisdesk relaisdesk
 }

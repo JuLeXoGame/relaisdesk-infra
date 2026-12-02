@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -18,8 +19,40 @@ import (
 	"time"
 )
 
-// Serializes provider creation; durable idempotency keys survive API restarts.
-var serviceStripeMu sync.Mutex
+// Keyed locks serialize concurrent Stripe Connect operations per customer or
+// work item without blocking unrelated customers during network calls.
+type keyedMutexEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	serviceStripeLocksMu sync.Mutex
+	serviceStripeLocks   = map[string]*keyedMutexEntry{}
+)
+
+func lockServiceStripe(key string) func() {
+	serviceStripeLocksMu.Lock()
+	entry, ok := serviceStripeLocks[key]
+	if !ok {
+		entry = &keyedMutexEntry{}
+		serviceStripeLocks[key] = entry
+	}
+	entry.refs++
+	serviceStripeLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		serviceStripeLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(serviceStripeLocks, key)
+		}
+		serviceStripeLocksMu.Unlock()
+	}
+}
+
 var serviceHTTPClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func serviceAvailable(c *config.Config) bool {
@@ -49,12 +82,19 @@ func serviceStripe(c *config.Config, account, method, path, key string, form url
 		var stripeErr struct {
 			Error struct {
 				Message string `json:"message"`
+				Type    string `json:"type"`
+				Code    string `json:"code"`
 			} `json:"error"`
 		}
 		if json.Unmarshal(raw, &stripeErr) == nil && stripeErr.Error.Message != "" {
-			return fmt.Errorf("Stripe : %s", stripeErr.Error.Message)
+			log.Printf("[ServiceBilling] Stripe %s %s HTTP %d (%s/%s): %s", method, path, res.StatusCode, stripeErr.Error.Type, stripeErr.Error.Code, stripeErr.Error.Message)
+		} else {
+			log.Printf("[ServiceBilling] Stripe %s %s HTTP %d", method, path, res.StatusCode)
 		}
-		return fmt.Errorf("Stripe indisponible (HTTP %d)", res.StatusCode)
+		if res.StatusCode >= 400 && res.StatusCode < 500 {
+			return errors.New("Stripe a refusé la demande ; vérifiez la configuration de votre compte Connect")
+		}
+		return errors.New("Stripe temporairement indisponible")
 	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil || len(raw) >= 1<<20 {
@@ -173,9 +213,9 @@ func CustomerServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerFun
 					writeJSONError(w, "Paiements désactivés", 503)
 					return
 				}
-				serviceStripeMu.Lock()
+				unlock := lockServiceStripe("work:" + work.ID)
 				e = serviceCheckout(db, c, work)
-				serviceStripeMu.Unlock()
+				unlock()
 				if e == nil {
 					work, e = dbpkg.GetServiceWork(db, work.ID)
 				}
@@ -223,8 +263,8 @@ func CustomerServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerFun
 			return
 		}
 		if action == "/onboarding" && r.Method == "POST" {
-			serviceStripeMu.Lock()
-			defer serviceStripeMu.Unlock()
+			unlock := lockServiceStripe(fmt.Sprintf("merchant:%d", who.ID))
+			defer unlock()
 			m, err = dbpkg.EnsureServiceMerchant(db, who.ID)
 			if err == nil && m.AccountID == "" {
 				if time.Now().Unix()-m.SetupStarted > 23*3600 {
@@ -444,8 +484,8 @@ func TechnicianServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerF
 		case "finish", "cancel":
 			work, err = dbpkg.FinishServiceWork(db, work.ID, parts[1] == "cancel", time.Now())
 		case "checkout":
-			serviceStripeMu.Lock()
-			defer serviceStripeMu.Unlock()
+			unlock := lockServiceStripe("work:" + work.ID)
+			defer unlock()
 			err = serviceCheckout(db, c, work)
 			if err == nil {
 				work, err = dbpkg.GetServiceWork(db, work.ID)

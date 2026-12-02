@@ -73,10 +73,10 @@ type customerCreateEnrollmentRequest struct {
 }
 
 type updateDeviceRequest struct {
-	Alias      string `json:"alias"`
-	Notes      string `json:"notes"`
-	FolderID   string `json:"folder_id"`
-	MACAddress string `json:"mac_address,omitempty"`
+	Alias      *string `json:"alias,omitempty"`
+	Notes      *string `json:"notes,omitempty"`
+	FolderID   *string `json:"folder_id,omitempty"`
+	MACAddress string  `json:"mac_address,omitempty"`
 }
 
 type createFolderRequest struct {
@@ -218,12 +218,24 @@ func DeviceHeartbeatHandler(db *sql.DB, cfg *config.Config, signers ...*networka
 		var wakeTargets []string
 		var updateTarget *DeviceUpdateTarget
 		if tx, err := db.Begin(); err == nil {
-			wakeTargets, _ = dbpkg.PopPendingDeviceWakes(tx, dev.LicenseID)
-			targetVer, _ := dbpkg.PopPendingDeviceUpdate(tx, identifier)
-			_ = tx.Commit()
-			if targetVer != "" {
-				updateTarget = resolveDeviceUpdateTarget(cfg, dev.OS, targetVer, identifier)
-			}
+			func() {
+				defer tx.Rollback()
+				pendingWakes, _ := dbpkg.PopPendingDeviceWakes(tx, dev.LicenseID)
+				reqID, targetVer, _ := dbpkg.PeekPendingDeviceUpdate(tx, identifier)
+				var resolvedUpdate *DeviceUpdateTarget
+				if targetVer != "" {
+					resolvedUpdate = resolveDeviceUpdateTarget(cfg, dev.OS, targetVer, identifier)
+					if resolvedUpdate != nil {
+						if err := dbpkg.MarkDeviceUpdateDispatched(tx, reqID); err != nil {
+							resolvedUpdate = nil
+						}
+					}
+				}
+				if err := tx.Commit(); err == nil {
+					wakeTargets = pendingWakes
+					updateTarget = resolvedUpdate
+				}
+			}()
 		}
 
 		writeJSON(w, http.StatusOK, deviceEnrollResponse{
@@ -466,7 +478,11 @@ func CustomerDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isConnectAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isConnectAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			dev, err := dbpkg.GetDeviceByID(db, deviceID)
 			if err != nil || dev.CustomerID != identity.ID {
 				writeJSONError(w, "Poste introuvable", http.StatusNotFound)
@@ -488,7 +504,11 @@ func CustomerDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isUpdateAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isUpdateAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			var updateReq struct {
 				TargetVersion string `json:"target_version,omitempty"`
 			}
@@ -517,7 +537,11 @@ func CustomerDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isWakeAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isWakeAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			target, onlinePeers, err := dbpkg.QueueDeviceWake(db, deviceID, identity.ID, "")
 			if err != nil {
 				if errors.Is(err, dbpkg.ErrDeviceNoMAC) {
@@ -543,7 +567,21 @@ func CustomerDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if r.Method == http.MethodDelete || (r.Method == http.MethodPost && isDeleteAction) {
+		if isDeleteAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
+			if err := dbpkg.DeleteDevice(db, identity.ID, deviceID); err != nil {
+				log.Printf("[CustomerDeleteDevice] Erreur: %v", err)
+				writeJSONError(w, "Impossible de supprimer le poste", http.StatusBadRequest)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			return
+		}
+
+		if r.Method == http.MethodDelete {
 			if err := dbpkg.DeleteDevice(db, identity.ID, deviceID); err != nil {
 				log.Printf("[CustomerDeleteDevice] Erreur: %v", err)
 				writeJSONError(w, "Impossible de supprimer le poste", http.StatusBadRequest)
@@ -559,7 +597,7 @@ func CustomerDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 				writeJSONError(w, "Requête invalide", http.StatusBadRequest)
 				return
 			}
-			if err := dbpkg.UpdateDeviceAlias(db, identity.ID, deviceID, req.Alias, req.Notes, req.FolderID); err != nil {
+			if err := dbpkg.CustomerUpdateDeviceFields(db, identity.ID, deviceID, req.Alias, req.Notes, req.FolderID); err != nil {
 				log.Printf("[CustomerUpdateDevice] Erreur: %v", err)
 				writeJSONError(w, "Impossible de mettre à jour le poste", http.StatusBadRequest)
 				return
@@ -597,7 +635,10 @@ func TechnicianCreateDeviceEnrollmentHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		var req updateDeviceRequest
+		var req struct {
+			Alias string `json:"alias"`
+			Notes string `json:"notes"`
+		}
 		if err := decodeSingleJSON(r, &req); err != nil {
 			writeJSONError(w, "Requête invalide", http.StatusBadRequest)
 			return
@@ -652,7 +693,11 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isConnectAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isConnectAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			dev, err := dbpkg.GetDeviceByID(db, deviceID)
 			if err != nil || dev.LicenseID != licenseID {
 				writeJSONError(w, "Poste introuvable", http.StatusNotFound)
@@ -681,7 +726,11 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isUpdateAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isUpdateAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			if member, ok := r.Context().Value(middleware.TechnicianTeamMemberContextKey).(*dbpkg.TeamMember); ok {
 				dev, err := dbpkg.GetDeviceByID(db, deviceID)
 				if err != nil || dev.LicenseID != licenseID {
@@ -722,7 +771,11 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if isWakeAction && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if isWakeAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodPut {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
 			if member, ok := r.Context().Value(middleware.TechnicianTeamMemberContextKey).(*dbpkg.TeamMember); ok {
 				dev, err := dbpkg.GetDeviceByID(db, deviceID)
 				if err != nil || dev.LicenseID != licenseID {
@@ -760,6 +813,20 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		if isDeleteAction {
+			if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+				writeJSONError(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+				return
+			}
+			if err := dbpkg.TechnicianDeleteDevice(db, licenseID, deviceID); err != nil {
+				log.Printf("[TechnicianDeleteDevice] Erreur: %v", err)
+				writeJSONError(w, "Impossible de supprimer le poste", http.StatusBadRequest)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			return
+		}
+
 		if r.Method == http.MethodGet {
 			dev, err := dbpkg.GetDeviceByID(db, deviceID)
 			if err != nil || dev.LicenseID != licenseID {
@@ -777,7 +844,7 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
-		if r.Method == http.MethodDelete || (r.Method == http.MethodPost && isDeleteAction) {
+		if r.Method == http.MethodDelete {
 			if err := dbpkg.TechnicianDeleteDevice(db, licenseID, deviceID); err != nil {
 				log.Printf("[TechnicianDeleteDevice] Erreur: %v", err)
 				writeJSONError(w, "Impossible de supprimer le poste", http.StatusBadRequest)
@@ -793,7 +860,7 @@ func TechnicianDeviceActionHandler(db *sql.DB) http.HandlerFunc {
 				writeJSONError(w, "Requête invalide", http.StatusBadRequest)
 				return
 			}
-			if err := dbpkg.TechnicianUpdateDevice(db, licenseID, deviceID, req.Alias, req.Notes, req.FolderID); err != nil {
+			if err := dbpkg.TechnicianUpdateDeviceFields(db, licenseID, deviceID, req.Alias, req.Notes, req.FolderID); err != nil {
 				log.Printf("[TechnicianUpdateDevice] Erreur: %v", err)
 				writeJSONError(w, "Impossible de mettre à jour le poste", http.StatusBadRequest)
 				return

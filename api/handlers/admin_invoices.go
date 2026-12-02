@@ -245,23 +245,23 @@ func AdminUploadInvoiceHandler(db *sql.DB, cfg *config.Config) http.HandlerFunc 
 		}
 
 		// Do not trust the client-provided filename alone. Manual HTML invoices are
-		// always downloaded under a restrictive CSP; PDFs must carry the PDF magic.
-		headerBytes := make([]byte, 4096)
-		n, readErr := file.Read(headerBytes)
-		if readErr != nil && readErr != io.EOF {
+		// always downloaded under a restrictive CSP; PDFs must carry the PDF magic,
+		// and HTML uploads must be valid UTF-8 with no NUL bytes across the entire file.
+		const maxUploadBytes = 10 << 20
+		fileBytes, readErr := io.ReadAll(io.LimitReader(file, maxUploadBytes+1))
+		if readErr != nil {
 			writeJSONError(w, "Fichier illisible", http.StatusBadRequest)
 			return
 		}
-		headerBytes = headerBytes[:n]
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			writeJSONError(w, "Fichier illisible", http.StatusBadRequest)
+		if len(fileBytes) == 0 || len(fileBytes) > maxUploadBytes {
+			writeJSONError(w, "Fichier vide ou trop volumineux", http.StatusBadRequest)
 			return
 		}
-		if ext == ".pdf" && !bytes.HasPrefix(headerBytes, []byte("%PDF-")) {
+		if ext == ".pdf" && !bytes.HasPrefix(fileBytes, []byte("%PDF-")) {
 			writeJSONError(w, "Le contenu du fichier n'est pas un PDF valide", http.StatusBadRequest)
 			return
 		}
-		if ext != ".pdf" && (!utf8.Valid(headerBytes) || bytes.IndexByte(headerBytes, 0) >= 0) {
+		if ext != ".pdf" && (!utf8.Valid(fileBytes) || bytes.IndexByte(fileBytes, 0) >= 0) {
 			writeJSONError(w, "Le contenu HTML est invalide", http.StatusBadRequest)
 			return
 		}
@@ -282,9 +282,8 @@ func AdminUploadInvoiceHandler(db *sql.DB, cfg *config.Config) http.HandlerFunc 
 			}
 		}()
 
-		written, copyErr := io.Copy(destFile, io.LimitReader(file, (10<<20)+1))
-		if copyErr != nil || written > 10<<20 {
-			writeJSONError(w, "Fichier trop volumineux ou illisible", http.StatusBadRequest)
+		if _, writeErr := destFile.Write(fileBytes); writeErr != nil {
+			writeJSONError(w, "Erreur écriture du fichier", http.StatusInternalServerError)
 			return
 		}
 		if err := destFile.Close(); err != nil {

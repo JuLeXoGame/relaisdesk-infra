@@ -53,6 +53,14 @@ func CreateWithdrawalRequest(db *sql.DB, orderID, email, customerName string) (*
 		return nil, fmt.Errorf("vérification commande: %w", err)
 	}
 
+	// Idempotent per order: return existing withdrawal request instead of duplicating.
+	var existingReqID string
+	if err := db.QueryRow(`SELECT request_id FROM withdrawal_requests WHERE order_id = ? ORDER BY id ASC LIMIT 1`, matchedOrderID).Scan(&existingReqID); err == nil && existingReqID != "" {
+		if existing, getErr := GetWithdrawalRequest(db, existingReqID); getErr == nil && existing != nil {
+			return existing, nil
+		}
+	}
+
 	now := time.Now().UTC()
 	for attempt := 0; attempt < 5; attempt++ {
 		requestID, err := generateWithdrawalRequestID()

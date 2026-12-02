@@ -65,6 +65,16 @@ func TechnicianAuth(db *sql.DB) func(http.Handler) http.Handler {
 			if member != nil {
 				allowed := r.Method == http.MethodGet && (r.URL.Path == "/api/v1/technician/dashboard" || r.URL.Path == "/api/v1/technician/devices" ||
 					r.URL.Path == "/api/v1/technician/device-folders" || strings.HasPrefix(r.URL.Path, "/api/v1/technician/devices/"))
+				// Allow folder-scoped team members to perform operational actions
+				// (/connect, /wake, /update) on a single device; TechnicianDeviceActionHandler
+				// enforces TeamMemberCanAccessDevice on the target device.
+				if !allowed && r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/technician/devices/") {
+					sub := strings.TrimPrefix(r.URL.Path, "/api/v1/technician/devices/")
+					if parts := strings.Split(sub, "/"); len(parts) == 2 && parts[0] != "" &&
+						(parts[1] == "connect" || parts[1] == "wake" || parts[1] == "update") {
+						allowed = true
+					}
+				}
 				allowed = allowed || r.Method == http.MethodPost && r.URL.Path == "/api/v1/technician/network-token"
 				allowed = allowed || (r.Method == http.MethodGet || r.Method == http.MethodPost) && (r.URL.Path == "/api/v1/technician/service-billing" || strings.HasPrefix(r.URL.Path, "/api/v1/technician/service-billing/"))
 				if !allowed {

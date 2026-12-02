@@ -32,6 +32,7 @@ type Invoice struct {
 	CustomerCountry    string    `json:"customer_country"`
 	CustomerSIRET      string    `json:"customer_siret"`
 	Plan               string    `json:"plan"`
+	BillingCycle       string    `json:"billing_cycle"`
 	Technicians        int       `json:"technicians"`
 	AmountHT           float64   `json:"amount_ht"`
 	AmountTVA          float64   `json:"amount_tva"` // 0.0 for micro-enterprise
@@ -142,10 +143,11 @@ func CreateInvoice(db *sql.DB, inv *Invoice) (*Invoice, error) {
 			SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 			       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 			       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-			       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+			       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 			       pdf_path, is_manual, created_at, COALESCE(notes, '')
 			FROM invoices
-			WHERE order_id = ?
+			WHERE order_id = ? AND status != 'credit_note'
+			ORDER BY id ASC
 			LIMIT 1
 		`, inv.OrderID))
 		if lookupErr == nil {
@@ -186,13 +188,17 @@ func CreateInvoice(db *sql.DB, inv *Invoice) (*Invoice, error) {
 		inv.CreatedAt = now
 	}
 
+	if inv.BillingCycle == "" {
+		inv.BillingCycle = "monthly"
+	}
+
 	insertQuery := `
 		INSERT INTO invoices (
 			customer_id, invoice_number, order_id, customer_email, customer_name, customer_address,
 			customer_postal_code, customer_city, customer_country, customer_siret,
-			plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+			plan, billing_cycle, technicians, amount_ht, amount_tva, amount_ttc, status,
 			pdf_path, is_manual, created_at, notes
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	manualInt := 0
@@ -207,7 +213,7 @@ func CreateInvoice(db *sql.DB, inv *Invoice) (*Invoice, error) {
 	res, err := tx.Exec(insertQuery,
 		customerID, inv.InvoiceNumber, orderID, inv.CustomerEmail, inv.CustomerName, inv.CustomerAddress,
 		inv.CustomerPostalCode, inv.CustomerCity, inv.CustomerCountry, inv.CustomerSIRET,
-		inv.Plan, inv.Technicians, inv.AmountHT, inv.AmountTVA, inv.AmountTTC, inv.Status,
+		inv.Plan, inv.BillingCycle, inv.Technicians, inv.AmountHT, inv.AmountTVA, inv.AmountTTC, inv.Status,
 		inv.PDFPath, manualInt, inv.CreatedAt.Format(time.RFC3339), inv.Notes,
 	)
 	if err != nil {
@@ -238,7 +244,7 @@ func GetInvoiceByNumber(db *sql.DB, number string) (*Invoice, error) {
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices
 		WHERE invoice_number = ?
@@ -246,16 +252,17 @@ func GetInvoiceByNumber(db *sql.DB, number string) (*Invoice, error) {
 	return scanInvoice(db.QueryRow(query, number))
 }
 
-// GetInvoiceByOrderID retrieves an invoice linked to a specific order_id.
+// GetInvoiceByOrderID retrieves the primary invoice linked to a specific order_id.
 func GetInvoiceByOrderID(db *sql.DB, orderID string) (*Invoice, error) {
 	query := `
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices
-		WHERE order_id = ?
+		WHERE order_id = ? AND status != 'credit_note'
+		ORDER BY id ASC
 		LIMIT 1
 	`
 	return scanInvoice(db.QueryRow(query, orderID))
@@ -288,7 +295,7 @@ func ListInvoices(db *sql.DB, searchFilter string, limit, offset int) ([]Invoice
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices
 		%s
@@ -348,7 +355,7 @@ func ListInvoicesByCustomerID(db *sql.DB, customerID int64) ([]Invoice, error) {
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices WHERE customer_id = ? ORDER BY id DESC
 	`, customerID)
@@ -380,7 +387,7 @@ func GetInvoiceForCustomerID(db *sql.DB, invoiceNumber string, customerID int64)
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices WHERE invoice_number = ? AND customer_id = ?
 	`
@@ -396,7 +403,7 @@ func scanInvoice(row *sql.Row) (*Invoice, error) {
 		&inv.ID, &inv.InvoiceNumber, &inv.OrderID, &inv.CustomerEmail, &inv.CustomerName,
 		&inv.CustomerAddress, &inv.CustomerPostalCode, &inv.CustomerCity,
 		&inv.CustomerCountry, &inv.CustomerSIRET,
-		&inv.Plan, &inv.Technicians, &inv.AmountHT, &inv.AmountTVA, &inv.AmountTTC, &inv.Status,
+		&inv.Plan, &inv.BillingCycle, &inv.Technicians, &inv.AmountHT, &inv.AmountTVA, &inv.AmountTTC, &inv.Status,
 		&inv.PDFPath, &isManualInt, &createdAtStr, &inv.Notes,
 	)
 	if err != nil {
@@ -417,7 +424,7 @@ func scanInvoiceRows(rows *sql.Rows) (*Invoice, error) {
 		&inv.ID, &inv.InvoiceNumber, &inv.OrderID, &inv.CustomerEmail, &inv.CustomerName,
 		&inv.CustomerAddress, &inv.CustomerPostalCode, &inv.CustomerCity,
 		&inv.CustomerCountry, &inv.CustomerSIRET,
-		&inv.Plan, &inv.Technicians, &inv.AmountHT, &inv.AmountTVA, &inv.AmountTTC, &inv.Status,
+		&inv.Plan, &inv.BillingCycle, &inv.Technicians, &inv.AmountHT, &inv.AmountTVA, &inv.AmountTTC, &inv.Status,
 		&inv.PDFPath, &isManualInt, &createdAtStr, &inv.Notes,
 	)
 	if err != nil {
@@ -463,7 +470,7 @@ func CreateCreditNote(db *sql.DB, originalInvoiceNumber, reason string) (*Invoic
 		SELECT id, invoice_number, COALESCE(order_id, ''), customer_email, customer_name,
 		       COALESCE(customer_address, ''), COALESCE(customer_postal_code, ''), COALESCE(customer_city, ''),
 		       COALESCE(customer_country, 'France'), COALESCE(customer_siret, ''),
-		       plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+		       plan, COALESCE(billing_cycle, 'monthly'), technicians, amount_ht, amount_tva, amount_ttc, status,
 		       pdf_path, is_manual, created_at, COALESCE(notes, '')
 		FROM invoices
 		WHERE invoice_number = ?
@@ -477,6 +484,15 @@ func CreateCreditNote(db *sql.DB, originalInvoiceNumber, reason string) (*Invoic
 
 	if strings.HasPrefix(orig.InvoiceNumber, "AV-") || orig.Status == "credit_note" {
 		return nil, fmt.Errorf("impossible de générer un avoir sur une facture d'avoir")
+	}
+	var existingCredit string
+	if err := tx.QueryRow(`
+		SELECT invoice_number FROM invoices
+		WHERE status = 'credit_note'
+		  AND (notes = ? OR notes LIKE ?)
+		LIMIT 1
+	`, "Avoir sur facture "+orig.InvoiceNumber, "Avoir sur facture "+orig.InvoiceNumber+" :%").Scan(&existingCredit); err == nil && existingCredit != "" {
+		return nil, fmt.Errorf("un avoir total (%s) a déjà été émis pour la facture %s", existingCredit, orig.InvoiceNumber)
 	}
 
 	creditNumber, err := nextCreditNoteNumber(tx, time.Now().UTC().Year())
@@ -513,9 +529,9 @@ func CreateCreditNote(db *sql.DB, originalInvoiceNumber, reason string) (*Invoic
 		INSERT INTO invoices (
 			customer_id, invoice_number, order_id, customer_email, customer_name, customer_address,
 			customer_postal_code, customer_city, customer_country, customer_siret,
-			plan, technicians, amount_ht, amount_tva, amount_ttc, status,
+			plan, billing_cycle, technicians, amount_ht, amount_tva, amount_ttc, status,
 			pdf_path, is_manual, created_at, notes
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 	manualInt := 0
 	if orig.IsManual {
@@ -528,7 +544,7 @@ func CreateCreditNote(db *sql.DB, originalInvoiceNumber, reason string) (*Invoic
 	res, err := tx.Exec(insertQuery,
 		customerID, creditNumber, orderID, orig.CustomerEmail, orig.CustomerName, orig.CustomerAddress,
 		orig.CustomerPostalCode, orig.CustomerCity, orig.CustomerCountry, orig.CustomerSIRET,
-		orig.Plan, orig.Technicians, orig.AmountHT, orig.AmountTVA, orig.AmountTTC, "credit_note",
+		orig.Plan, orig.BillingCycle, orig.Technicians, orig.AmountHT, orig.AmountTVA, orig.AmountTTC, "credit_note",
 		"", manualInt, now.Format(time.RFC3339), creditNotes,
 	)
 	if err != nil {
@@ -549,6 +565,7 @@ func CreateCreditNote(db *sql.DB, originalInvoiceNumber, reason string) (*Invoic
 		CustomerCountry:    orig.CustomerCountry,
 		CustomerSIRET:      orig.CustomerSIRET,
 		Plan:               orig.Plan,
+		BillingCycle:       orig.BillingCycle,
 		Technicians:        orig.Technicians,
 		AmountHT:           orig.AmountHT,
 		AmountTVA:          orig.AmountTVA,

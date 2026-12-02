@@ -1031,9 +1031,20 @@ func DeleteOrder(db *sql.DB, orderID string) error {
 	}
 	defer tx.Rollback()
 
-	// Detach or cleanup related records before deleting the order
-	_, _ = tx.Exec(`UPDATE invoices SET order_id = NULL WHERE order_id = ?`, orderID)
-	_, _ = tx.Exec(`DELETE FROM withdrawal_requests WHERE order_id = ?`, orderID)
+	// Detach or cleanup related records before deleting the order.
+	var cryptoPaidCount int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM crypto_payments WHERE order_id = ?`, orderID).Scan(&cryptoPaidCount); err == nil && cryptoPaidCount > 0 {
+		return fmt.Errorf("commande associée à un paiement crypto : suppression interdite (conservation 10 ans)")
+	}
+	if _, err := tx.Exec(`UPDATE invoices SET order_id = NULL WHERE order_id = ?`, orderID); err != nil {
+		return fmt.Errorf("détachement facture: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM withdrawal_requests WHERE order_id = ?`, orderID); err != nil {
+		return fmt.Errorf("suppression rétractations commande: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM crypto_quotes WHERE order_id = ?`, orderID); err != nil {
+		return fmt.Errorf("suppression devis crypto commande: %w", err)
+	}
 
 	res, err := tx.Exec(`DELETE FROM orders WHERE order_id = ?`, orderID)
 	if err != nil {

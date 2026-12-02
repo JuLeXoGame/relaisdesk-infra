@@ -12,7 +12,8 @@ const state = {
   lastGeneratedEnrollCode: '',
   interventions: [],
   interventionToComplete: '',
-  currentPanel: 'overview',
+  currentPanel: '',
+  totpEnabled: false,
   deviceNextCursor: 0,
   devicesLoading: false,
   devices: [],
@@ -483,6 +484,7 @@ async function handleChangePassword(event) {
   const oldPassword = byId('currentPassword').value;
   const newPassword = byId('changeNewPassword').value;
   const confirmPassword = byId('changeConfirmPassword').value;
+  const mfaCode = (byId('changePassword2FACode')?.value || '').trim();
 
   if (newPassword.length < 8) {
     setMessage(msg, 'Le nouveau mot de passe doit comporter au moins 8 caractères.', true);
@@ -492,14 +494,20 @@ async function handleChangePassword(event) {
     setMessage(msg, 'Les deux nouveaux mots de passe ne correspondent pas.', true);
     return;
   }
+  if (state.totpEnabled && !mfaCode) {
+    setMessage(msg, 'Votre code de double authentification (ou un code de secours) est requis.', true);
+    return;
+  }
 
   button.disabled = true;
   setMessage(msg, 'Modification en cours…');
 
   try {
+    const payload = { old_password: oldPassword, new_password: newPassword };
+    if (mfaCode) payload.code = mfaCode;
     const response = await api('/api/v1/customer/preferences/password', {
       method: 'POST',
-      body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+      body: JSON.stringify(payload)
     });
     const data = await response.json();
     setMessage(msg, data.message || 'Mot de passe modifié avec succès.');
@@ -522,6 +530,11 @@ async function fetch2FAStatus() {
     const resp = await api('/api/v1/customer/2fa/status');
     const data = await resp.json();
     const enabled = Boolean(data.enabled);
+    state.totpEnabled = enabled;
+    const changePwd2FAGroup = byId('changePassword2FAGroup');
+    const changePwd2FACode = byId('changePassword2FACode');
+    if (changePwd2FAGroup) changePwd2FAGroup.style.display = enabled ? 'flex' : 'none';
+    if (changePwd2FACode) changePwd2FACode.required = enabled;
     const badge = byId('totpStatusBadge');
     const desc = byId('totpStatusDescription');
     const btnStart = byId('btnStart2FASetup');
@@ -726,10 +739,9 @@ function renderDashboard() {
   if (window.rdTeams) window.rdTeams.load();
   if (window.rdServices) window.rdServices.navigation();
 
-  const savedPanel = state.currentPanel || (location.hash ? location.hash.replace('#', '') : null);
-  if (savedPanel) {
-    switchPanel(savedPanel);
-  }
+  const hashPanel = location.hash ? location.hash.replace(/^#/, '').split('&')[0].split('=')[0] : '';
+  const savedPanel = state.currentPanel || hashPanel || 'overview';
+  switchPanel(savedPanel);
 }
 
 function clearAndEmpty(container, emptyText) {
@@ -2196,7 +2208,7 @@ async function handleEditDeviceAlias(device) {
   try {
     await api(`/api/v1/customer/devices/${encodeURIComponent(device.device_id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ alias: newAlias.trim(), notes: device.notes || '' })
+      body: JSON.stringify({ alias: newAlias.trim(), notes: device.notes || '', folder_id: device.folder_id || '' })
     });
     setMessage(byId('appMessage'), 'Poste mis à jour avec succès.');
     await fetchDevices();
@@ -2427,6 +2439,7 @@ async function logout(callAPI = true, sessionExpired = false) {
     try { cancellationReview.dismiss(); } catch (_) { /* no review pending */ }
     if (callAPI && state.token) { try { await api('/api/v1/customer/logout', { method: 'POST' }); } catch (_) { /* session déjà expirée */ } }
     state.token = ''; state.data = null; state.devices = []; state.deviceNextCursor = 0;
+    state.currentPanel = ''; state.totpEnabled = false;
     state.deviceQuotas = []; renderFleetQuotas();
     state.folders = []; state.activeFolderId = ''; state.viewAllDevices = false;
     state.lastGeneratedEnrollCode = ''; state.lastGeneratedCode = '';
@@ -2672,6 +2685,11 @@ window.addEventListener('relaisdesk:langchange', () => {
 const queryParams = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const magicToken = queryParams.get('token') || queryParams.get('reset') || hashParams.get('token');
+if (magicToken && history.replaceState) {
+  try {
+    history.replaceState(null, '', location.pathname);
+  } catch (_) {}
+}
 
 if (hashParams.get('invite')) {
   showAuth();

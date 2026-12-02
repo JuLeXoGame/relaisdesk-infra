@@ -46,6 +46,7 @@ type customerSetPasswordRequest struct {
 type customerChangePasswordRequest struct {
 	OldPassword string `json:"old_password"`
 	NewPassword string `json:"new_password"`
+	Code        string `json:"code,omitempty"`
 }
 
 type customerVerifyRequest struct {
@@ -155,6 +156,7 @@ func CustomerLoginVerifyHandler(db *sql.DB) http.HandlerFunc {
 				// admin): this is a legitimate next step, not a failure,
 				// and 401 here would burn the IP-ban budget on each MFA
 				// login (StrictAuthLimiter counts 401/403).
+				middleware.MarkAuthPending(r)
 				writeJSON(w, http.StatusOK, map[string]any{"requires_2fa": true})
 				return
 			}
@@ -193,6 +195,7 @@ func CustomerLoginWithPasswordHandler(db *sql.DB) http.HandlerFunc {
 		}
 
 		if authRes.Requires2FA {
+			middleware.MarkAuthPending(r)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"requires_2fa":    true,
 				"challenge_token": authRes.ChallengeToken,
@@ -330,6 +333,7 @@ func CustomerGoogleLoginHandler(db *sql.DB, expectedClientID string) http.Handle
 		}
 
 		if result.Requires2FA {
+			middleware.MarkAuthPending(r)
 			writeJSON(w, http.StatusOK, map[string]any{"requires_2fa": true, "challenge_token": result.ChallengeToken, "email_code_allowed": false})
 			return
 		}
@@ -352,7 +356,7 @@ func CustomerSetPasswordWithTokenHandler(db *sql.DB) http.HandlerFunc {
 		request.Token = strings.TrimSpace(request.Token)
 		request.Password = strings.TrimSpace(request.Password)
 		if len(request.Token) < 32 || len(request.Token) > 256 {
-			writeJSONError(w, "Lien invalide ou expiré", http.StatusBadRequest)
+			writeJSONError(w, "Lien invalide ou expiré", http.StatusUnauthorized)
 			return
 		}
 		if len(request.Password) < 8 {
@@ -362,7 +366,7 @@ func CustomerSetPasswordWithTokenHandler(db *sql.DB) http.HandlerFunc {
 
 		sessionToken, email, customerID, err := dbpkg.ResetCustomerPassword(db, request.Token, request.Password, request.CurrentCode, request.TotpSecret, request.TotpCode, request.RecoveryCodes)
 		if err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+			writeJSONError(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 
@@ -398,8 +402,8 @@ func CustomerChangePasswordHandler(db *sql.DB) http.HandlerFunc {
 			writeJSONError(w, "Le nouveau mot de passe doit contenir au moins 8 caractères", http.StatusBadRequest)
 			return
 		}
-		if err := dbpkg.ChangeCustomerPassword(db, identity.Email, request.OldPassword, request.NewPassword); err != nil {
-			writeJSONError(w, err.Error(), http.StatusBadRequest)
+		if err := dbpkg.ChangeCustomerPassword(db, identity.Email, request.OldPassword, request.NewPassword, request.Code); err != nil {
+			writeJSONError(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"message": "Mot de passe modifié avec succès."})

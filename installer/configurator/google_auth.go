@@ -3,16 +3,19 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 type googleOAuthResult struct {
@@ -28,15 +31,40 @@ func generateSecureOAuthState() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// validateExternalBrowserURL enforces HTTPS on an explicit allowlist of trusted
+// hosts so untrusted API strings can never launch file://, smb://, ms-msdt:, or
+// phishing origins via the OS URL handler.
+func validateExternalBrowserURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsFunc(raw, unicode.IsControl) {
+		return "", errors.New("URL externe invalide")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
+		return "", errors.New("seuls les liens HTTPS sécurisés sont autorisés")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	allowed := host == "relaisdesk.fr" || strings.HasSuffix(host, ".relaisdesk.fr") ||
+		host == "stripe.com" || strings.HasSuffix(host, ".stripe.com")
+	if !allowed {
+		return "", fmt.Errorf("domaine externe non autorisé (%s)", host)
+	}
+	return parsed.String(), nil
+}
+
 func openBrowserCrossPlatform(targetURL string) error {
+	safeURL, err := validateExternalBrowserURL(targetURL)
+	if err != nil {
+		return err
+	}
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeURL)
 	case "darwin":
-		cmd = exec.Command("open", targetURL)
+		cmd = exec.Command("open", safeURL)
 	default:
-		cmd = exec.Command("xdg-open", targetURL)
+		cmd = exec.Command("xdg-open", safeURL)
 	}
 	return cmd.Start()
 }
@@ -64,14 +92,48 @@ func startGoogleOAuthLoopback(ctx context.Context) (authURL string, resultChan <
 	}
 
 	mux := http.NewServeMux()
+	const allowedOrigin = "https://relaisdesk.fr"
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		reqState := r.URL.Query().Get("state")
-		if reqState == "" || reqState != state {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin == allowedOrigin {
+			w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		}
+		if r.Method == http.MethodOptions {
+			if origin != allowedOrigin {
+				http.Error(w, "Origine non autorisée", http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "Méthode non autorisée", http.StatusMethodNotAllowed)
+			return
+		}
+		if origin != allowedOrigin {
+			http.Error(w, "Origine non autorisée", http.StatusForbidden)
+			return
+		}
+
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "Corps de requête invalide", http.StatusBadRequest)
+			return
+		}
+		reqState := r.PostForm.Get("state")
+		if len(reqState) == 0 || subtle.ConstantTimeCompare([]byte(reqState), []byte(state)) != 1 {
 			http.Error(w, "Requête non autorisée (jeton d'état invalide)", http.StatusForbidden)
 			return
 		}
 
-		credential := strings.TrimSpace(r.URL.Query().Get("credential"))
+		credential := strings.TrimSpace(r.PostForm.Get("credential"))
 		if credential == "" {
 			http.Error(w, "Jeton Google manquant", http.StatusBadRequest)
 			select {
@@ -106,6 +168,7 @@ func startGoogleOAuthLoopback(ctx context.Context) (authURL string, resultChan <
     <button class="btn" onclick="window.close()">Fermer cet onglet</button>
   </div>
   <script>
+    if (window.history && window.history.replaceState) { window.history.replaceState(null, '', '/callback'); }
     setTimeout(function() { window.close(); }, 3000);
   </script>
 </body>
@@ -138,7 +201,7 @@ func startGoogleOAuthLoopback(ctx context.Context) (authURL string, resultChan <
 		_ = server.Shutdown(context.Background())
 	}()
 
-	authURL = fmt.Sprintf("https://relaisdesk.fr/client/login-desktop.html?port=%d&state=%s", port, state)
+	authURL = fmt.Sprintf("https://relaisdesk.fr/client/login-desktop.html?port=%d&state=%s&proto=post", port, state)
 	return authURL, resCh, cleanup, nil
 }
 

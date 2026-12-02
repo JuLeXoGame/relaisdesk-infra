@@ -39,9 +39,9 @@ func FindActiveAdminLicense(db *sql.DB, email string) (*License, error) {
 			SELECT customer_id FROM customer_accounts WHERE LOWER(email) = ?
 		))
 		  AND status = 'active'
-		  AND expires_at > CURRENT_TIMESTAMP
+		  AND julianday(expires_at) > julianday('now')
 		  AND UPPER(TRIM(COALESCE(notes, ''))) = 'ADMIN'
-		ORDER BY expires_at DESC
+		ORDER BY julianday(expires_at) DESC
 		LIMIT 1
 	`
 	row := db.QueryRow(query, email, email, email)

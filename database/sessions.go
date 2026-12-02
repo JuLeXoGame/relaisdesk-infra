@@ -160,16 +160,16 @@ func DeleteAdminSession(db *sql.DB, token string) error {
 
 // PurgeExpiredSessions removes all sessions that have passed their expiration date.
 func PurgeExpiredSessions(db *sql.DB) error {
-	if _, err := db.Exec(`DELETE FROM technician_sessions WHERE expires_at < CURRENT_TIMESTAMP`); err != nil {
+	if _, err := db.Exec(`DELETE FROM technician_sessions WHERE datetime(expires_at) < CURRENT_TIMESTAMP`); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`DELETE FROM admin_sessions WHERE expires_at < CURRENT_TIMESTAMP`); err != nil {
+	if _, err := db.Exec(`DELETE FROM admin_sessions WHERE datetime(expires_at) < CURRENT_TIMESTAMP`); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`DELETE FROM customer_sessions WHERE expires_at < CURRENT_TIMESTAMP`); err != nil {
+	if _, err := db.Exec(`DELETE FROM customer_sessions WHERE datetime(expires_at) < CURRENT_TIMESTAMP`); err != nil {
 		return err
 	}
-	_, err := db.Exec(`DELETE FROM customer_login_tokens WHERE expires_at < CURRENT_TIMESTAMP OR consumed_at IS NOT NULL`)
+	_, err := db.Exec(`DELETE FROM customer_login_tokens WHERE datetime(expires_at) < CURRENT_TIMESTAMP OR consumed_at IS NOT NULL`)
 	return err
 }
 

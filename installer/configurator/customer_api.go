@@ -35,6 +35,18 @@ func clearCustomerSession() {
 	customerSessionEmail = ""
 	customerSessionCustomerID = ""
 	customerSessionRole = ""
+	customerDeviceToken = ""
+	customerPendingChallenge = ""
+	customerPendingEmail = ""
+	customerPendingEmailAllowed = false
+}
+
+func clearCustomerPending() {
+	customerSessionMu.Lock()
+	defer customerSessionMu.Unlock()
+	customerPendingChallenge = ""
+	customerPendingEmail = ""
+	customerPendingEmailAllowed = false
 }
 
 func customerLoggedIn() bool {

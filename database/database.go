@@ -166,10 +166,14 @@ func applyMigrations(db *sql.DB) error {
 		{"customer_accounts", "totp_confirmed_at", "DATETIME"},
 		{"customer_accounts", "failed_password_attempts", "INTEGER NOT NULL DEFAULT 0"},
 		{"customer_accounts", "password_locked_until", "DATETIME"},
+		{"customer_accounts", "failed_mfa_attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"customer_accounts", "mfa_locked_until", "DATETIME"},
 		{"licences", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"licences", "totp_secret", "TEXT"},
 		{"licences", "totp_recovery_codes", "TEXT"},
 		{"licences", "totp_confirmed_at", "DATETIME"},
+		{"licences", "failed_mfa_attempts", "INTEGER NOT NULL DEFAULT 0"},
+		{"licences", "mfa_locked_until", "DATETIME"},
 		{"withdrawal_requests", "customer_email_sent_at", "DATETIME"},
 		{"withdrawal_requests", "admin_email_sent_at", "DATETIME"},
 		{"devices", "folder_id", "TEXT NOT NULL DEFAULT ''"},
@@ -177,6 +181,7 @@ func applyMigrations(db *sql.DB) error {
 		{"devices", "subnet_broadcast", "TEXT NOT NULL DEFAULT ''"},
 		{"devices", "agent_version", "TEXT NOT NULL DEFAULT ''"},
 		{"licences", "key_hint", "TEXT"},
+		{"invoices", "billing_cycle", "TEXT NOT NULL DEFAULT 'monthly'"},
 	}
 
 	for _, migration := range migrations {
@@ -364,6 +369,7 @@ func applyMigrations(db *sql.DB) error {
 			email_code_hash TEXT,
 			email_code_expires_at DATETIME,
 			email_code_sent_at DATETIME,
+			email_code_allowed INTEGER NOT NULL DEFAULT 1,
 			FOREIGN KEY (license_id) REFERENCES licences(license_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_technician_2fa_challenges_license ON technician_2fa_challenges(license_id);
@@ -534,6 +540,17 @@ func backfillStableCustomers(db *sql.DB) error {
 			FOREIGN KEY (order_id) REFERENCES orders(order_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_crypto_payments_order ON crypto_payments(order_id);
+
+		CREATE TABLE IF NOT EXISTS crypto_seen_deposits (
+			dep_id TEXT PRIMARY KEY,
+			asset TEXT NOT NULL,
+			txid TEXT NOT NULL DEFAULT '',
+			amount TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL,
+			order_id TEXT NOT NULL DEFAULT '',
+			seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_crypto_seen_deposits_seen ON crypto_seen_deposits(seen_at);
 	`)
 	if err != nil {
 		return err
@@ -548,6 +565,9 @@ func backfillStableCustomers(db *sql.DB) error {
 		return err
 	}
 	if err := ensureColumn(db, "technician_2fa_challenges", "email_code_sent_at", "DATETIME"); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "technician_2fa_challenges", "email_code_allowed", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
 	if err := ensureColumn(db, "customer_2fa_challenges", "email_code_hash", "TEXT"); err != nil {
@@ -667,7 +687,7 @@ func IncrementConnections(db *sql.DB, licenseID string) error {
 		    last_connection_at = CURRENT_TIMESTAMP
 		WHERE license_id = ?
 		  AND status = 'active'
-		  AND expires_at > CURRENT_TIMESTAMP
+		  AND julianday(expires_at) > julianday('now')
 		  AND current_connections < max_connections
 	`, licenseID)
 	if err != nil {
@@ -800,7 +820,7 @@ func ExtendLicense(db *sql.DB, licenseID string, days int) error {
 	}
 	res, err := db.Exec(`
 		UPDATE licences
-		SET expires_at = datetime(CASE WHEN expires_at > CURRENT_TIMESTAMP THEN expires_at ELSE CURRENT_TIMESTAMP END, '+' || ? || ' days'),
+		SET expires_at = datetime(CASE WHEN julianday(expires_at) > julianday('now') THEN expires_at ELSE CURRENT_TIMESTAMP END, '+' || ? || ' days'),
 		    status = 'active',
 		    revoked_at = NULL,
 		    revoke_reason = NULL
@@ -909,8 +929,8 @@ func GetStats(db *sql.DB) (*Stats, error) {
 		query string
 	}{
 		{&stats.Total, `SELECT COUNT(*) FROM licences`},
-		{&stats.Active, `SELECT COUNT(*) FROM licences WHERE status='active' AND expires_at > CURRENT_TIMESTAMP`},
-		{&stats.Expired, `SELECT COUNT(*) FROM licences WHERE expires_at <= CURRENT_TIMESTAMP AND status != 'revoked'`},
+		{&stats.Active, `SELECT COUNT(*) FROM licences WHERE status='active' AND julianday(expires_at) > julianday('now')`},
+		{&stats.Expired, `SELECT COUNT(*) FROM licences WHERE julianday(expires_at) <= julianday('now') AND status != 'revoked'`},
 		{&stats.Revoked, `SELECT COUNT(*) FROM licences WHERE status='revoked'`},
 		{&stats.CurrentConnections, `SELECT COALESCE(SUM(current_connections), 0) FROM licences`},
 	}

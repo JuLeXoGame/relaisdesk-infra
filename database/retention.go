@@ -86,11 +86,6 @@ func PurgeExpiredOperationalData(db *sql.DB, now time.Time) (RetentionPurgeResul
 			  AND datetime(COALESCE(ended_at, updated_at)) < datetime(?)`, now.AddDate(-5, 0, 0)},
 		{&result.CompletedJobs, `DELETE FROM jobs
 			WHERE status IN ('done', 'dead') AND datetime(completed_at) < datetime(?)`, now.AddDate(0, 0, -30)},
-		{&result.UnpaidOrders, `DELETE FROM orders
-			WHERE status IN ('cancelled', 'pending')
-			  AND datetime(expires_at) < datetime(?)
-			  AND invoice_number IS NULL
-			  AND NOT EXISTS (SELECT 1 FROM withdrawal_requests wr WHERE wr.order_id = orders.order_id)`, now.AddDate(0, -3, 0)},
 	}
 
 	for _, item := range queries {
@@ -102,6 +97,29 @@ func PurgeExpiredOperationalData(db *sql.DB, now time.Time) (RetentionPurgeResul
 		if err != nil {
 			return result, fmt.Errorf("comptage de la purge: %w", err)
 		}
+	}
+
+	// Remove expired unpaid/cancelled orders along with their non-paid crypto quotes
+	// first so foreign key constraints on crypto_quotes(order_id) never abort retention.
+	unpaidCutoff := now.AddDate(0, -3, 0).UTC().Format(time.RFC3339)
+	const eligibleUnpaidOrders = `
+		SELECT order_id FROM orders
+		WHERE status IN ('cancelled', 'pending')
+		  AND datetime(expires_at) < datetime(?)
+		  AND invoice_number IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM withdrawal_requests wr WHERE wr.order_id = orders.order_id)
+		  AND NOT EXISTS (SELECT 1 FROM crypto_payments cp WHERE cp.order_id = orders.order_id)
+	`
+	if _, err := tx.Exec(`DELETE FROM crypto_quotes WHERE order_id IN (`+eligibleUnpaidOrders+`)`, unpaidCutoff); err != nil {
+		return result, fmt.Errorf("purge des devis crypto expirés: %w", err)
+	}
+	unpaidRes, err := tx.Exec(`DELETE FROM orders WHERE order_id IN (`+eligibleUnpaidOrders+`)`, unpaidCutoff)
+	if err != nil {
+		return result, fmt.Errorf("purge des données opérationnelles: %w", err)
+	}
+	result.UnpaidOrders, err = unpaidRes.RowsAffected()
+	if err != nil {
+		return result, fmt.Errorf("comptage de la purge: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

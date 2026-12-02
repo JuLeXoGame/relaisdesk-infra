@@ -41,11 +41,12 @@ func QueueDeviceWake(db *sql.DB, targetDeviceID string, customerID int64, licens
 		return dev, 0, ErrDeviceNoMAC
 	}
 
-	// Count online peers on the same license
+	// Count genuinely online peers on the same license (heartbeat within 3 min)
 	var onlinePeers int
+	onlineCutoff := time.Now().UTC().Add(-3 * time.Minute)
 	err = db.QueryRow(
-		"SELECT COUNT(*) FROM devices WHERE license_id = ? AND status = 'online' AND is_active = 1 AND device_id != ?",
-		dev.LicenseID, dev.DeviceID,
+		"SELECT COUNT(*) FROM devices WHERE license_id = ? AND status = 'online' AND last_seen_at > ? AND is_active = 1 AND device_id != ?",
+		dev.LicenseID, onlineCutoff, dev.DeviceID,
 	).Scan(&onlinePeers)
 	if err != nil {
 		return nil, 0, err

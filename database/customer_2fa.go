@@ -404,9 +404,11 @@ func DisableCustomerTOTP(db *sql.DB, email, password string, mfaCode ...string) 
 		code = mfaCode[0]
 	}
 	if err = verifyAccountPasswordTx(tx, email, password); err != nil {
+		_ = tx.Commit()
 		return err
 	}
 	if err = consumeMFACodeTx(tx, "", email, code, time.Now().UTC()); err != nil {
+		_ = tx.Commit()
 		return err
 	}
 	if _, err = tx.Exec("UPDATE customer_accounts SET totp_enabled=0,totp_secret=NULL,totp_recovery_codes=NULL,totp_confirmed_at=NULL WHERE email=? COLLATE NOCASE", email); err != nil {

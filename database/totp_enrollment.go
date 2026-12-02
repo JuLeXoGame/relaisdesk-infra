@@ -9,10 +9,20 @@ import (
 )
 
 func verifyAccountPasswordTx(tx *sql.Tx, email, password string) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	locked, lockErr := customerPasswordLocked(tx, email)
+	if lockErr != nil {
+		return lockErr
+	}
+	if locked {
+		return errors.New("trop de tentatives échouées ; compte temporairement verrouillé, réessayez dans 15 minutes")
+	}
 	var hash sql.NullString
 	if err := tx.QueryRow(`SELECT password_hash FROM customer_accounts WHERE email=? COLLATE NOCASE`, email).Scan(&hash); err != nil || !hash.Valid || !checkPassword(hash.String, password) {
+		_ = recordCustomerPasswordFailure(tx, email)
 		return errors.New("mot de passe incorrect")
 	}
+	_ = resetCustomerPasswordFailures(tx, email)
 	return nil
 }
 
@@ -23,6 +33,7 @@ func EnableCustomerTOTPWithPassword(db *sql.DB, email, password, secret, code st
 	}
 	defer tx.Rollback()
 	if err = verifyAccountPasswordTx(tx, email, password); err != nil {
+		_ = tx.Commit()
 		return err
 	}
 	if err = enableCustomerTOTPTx(tx, email, secret, code, recovery, time.Now().UTC()); err != nil {

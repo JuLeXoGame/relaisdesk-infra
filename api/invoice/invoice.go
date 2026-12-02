@@ -65,6 +65,18 @@ type InvoiceTemplateData struct {
 	PeriodEnd            string
 	AmountHT             string
 	AmountTTC            string
+	Notes                string
+}
+
+func isAnnualInvoice(inv *dbpkg.Invoice) bool {
+	if inv == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(inv.BillingCycle), "annual") {
+		return true
+	}
+	lowerNotes := strings.ToLower(inv.Notes)
+	return strings.Contains(lowerNotes, "annual") || strings.Contains(lowerNotes, "annuel")
 }
 
 // GenerateInvoicePDF generates an official A4 PDF document with complete legal micro-enterprise mentions,
@@ -216,7 +228,7 @@ func GenerateInvoicePDF(outDir string, inv *dbpkg.Invoice, paymentMethod string)
 	pdf.SetFont("Arial", "", 8.5)
 	pdf.SetFillColor(255, 255, 255)
 	periodLabel := "Mensuel"
-	if inv.Notes != "" && strings.Contains(strings.ToLower(inv.Notes), "annual") {
+	if isAnnualInvoice(inv) {
 		periodLabel = "Annuel"
 	}
 	lineDesc := fmt.Sprintf("Abonnement RelaisDesk (%s) — Plan %s (%d technicien(s) simultanés)", periodLabel, inv.Plan, inv.Technicians)
@@ -276,6 +288,16 @@ func GenerateInvoicePDF(outDir string, inv *dbpkg.Invoice, paymentMethod string)
 	}
 	pdf.CellFormat(180, 6, tr("  • Escompte : néant. Retard professionnel : 3 fois le taux légal + indemnité forfaitaire de 40 €."), "LBR", 1, "L", true, 0, "")
 
+	if !isCreditNote && strings.TrimSpace(inv.Notes) != "" {
+		pdf.Ln(4)
+		pdf.SetFont("Arial", "B", 8.5)
+		pdf.SetTextColor(15, 23, 42)
+		pdf.CellFormat(180, 6, tr("Références & mentions de règlement :"), "", 1, "L", false, 0, "")
+		pdf.SetFont("Arial", "", 8)
+		pdf.SetTextColor(71, 85, 105)
+		pdf.MultiCell(180, 5, tr(strings.TrimSpace(inv.Notes)), "1", "L", false)
+	}
+
 	// 7. Save to disk securely (0600)
 	outPath := filepath.Join(outDir, inv.InvoiceNumber+".pdf")
 	var buf bytes.Buffer
@@ -309,9 +331,15 @@ func GenerateInvoiceDocument(outDir string, inv *dbpkg.Invoice, paymentMethod st
 	}
 
 	isCreditNote := strings.HasPrefix(inv.InvoiceNumber, "AV-") || inv.Status == "credit_note"
+	periodLabel := "Mensuel"
+	periodEnd := inv.CreatedAt.AddDate(0, 1, 0)
+	if isAnnualInvoice(inv) {
+		periodLabel = "Annuel"
+		periodEnd = inv.CreatedAt.AddDate(1, 0, 0)
+	}
 	docTitle := "FACTURE"
 	descTitle := "Désignation de la prestation"
-	descText := fmt.Sprintf("Abonnement RelaisDesk — Plan %s", inv.Plan)
+	descText := fmt.Sprintf("Abonnement RelaisDesk (%s) — Plan %s", periodLabel, inv.Plan)
 	totalTitle := "Total Net à Payer :"
 	paymentStatus := fmt.Sprintf("✅ Facture acquittée : Règlement de %.2f € reçu le %s via %s.", inv.AmountTTC, inv.CreatedAt.Format("02/01/2006"), paymentMethod)
 
@@ -360,9 +388,10 @@ func GenerateInvoiceDocument(outDir string, inv *dbpkg.Invoice, paymentMethod st
 		Plan:                 inv.Plan,
 		Technicians:          inv.Technicians,
 		PeriodStart:          inv.CreatedAt.Format("02/01/2006"),
-		PeriodEnd:            inv.CreatedAt.AddDate(0, 1, 0).Format("02/01/2006"),
+		PeriodEnd:            periodEnd.Format("02/01/2006"),
 		AmountHT:             fmt.Sprintf("%.2f", inv.AmountHT),
 		AmountTTC:            fmt.Sprintf("%.2f", inv.AmountTTC),
+		Notes:                strings.TrimSpace(inv.Notes),
 	}
 
 	tmpl, err := template.New("invoice").Parse(invoiceHTMLTemplate)
@@ -681,6 +710,11 @@ const invoiceHTMLTemplate = `<!DOCTYPE html>
     <div style="margin-bottom: 24px; padding: 10px 14px; background: {{if .IsCreditNote}}#fef2f2; border: 1px solid #fecaca; color: #991b1b;{{else}}#ecfdf5; border: 1px solid #a7f3d0; color: #065f46;{{end}} border-radius: 6px; font-size: 12px;">
       {{.PaymentStatusText}}
     </div>
+    {{if and (not .IsCreditNote) .Notes}}
+    <div style="margin-bottom: 18px; padding: 10px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 11.5px; color: #334155;">
+      <strong>Références &amp; mentions de règlement :</strong> {{.Notes}}
+    </div>
+    {{end}}
 
     <div style="margin-bottom: 18px; font-size: 11px; color: #475569;">
       {{if not .IsCreditNote}}

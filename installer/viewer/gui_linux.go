@@ -266,12 +266,12 @@ func promptPasswordFormsZenity() (string, string, bool) {
 		"--text=Définissez un mot de passe permanent pour ce poste :",
 		"--add-password=Mot de passe permanent :",
 		"--add-password=Confirmer le mot de passe :",
-		"--separator=|")
+		"--separator=\n")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", "", false
 	}
-	parts := strings.Split(strings.TrimRight(string(out), "\r\n"), "|")
+	parts := strings.Split(strings.TrimRight(string(out), "\r\n"), "\n")
 	if len(parts) >= 2 {
 		return parts[0], parts[1], true
 	}
@@ -409,11 +409,11 @@ func handleActivationAndLaunch(code string) error {
 	fmt.Printf("Configuration réussie ! Votre code expire le %s.\n", expStr)
 	fmt.Println("Lancement du démon de maintien de session en tâche de fond...")
 
-	// Démarrer le démon détaché
+	// Démarrer le démon détaché (passage du code par fichier 0600, jamais en argv)
 	expiresAtRFC := networkAuthorization.ExpiresAt.Format(time.RFC3339)
-	if err := spawnViewerDaemon(code, expiresAtRFC); err != nil {
+	if err := spawnViewerDaemon(code, expiresAtRFC, activation.ExpiresAt); err != nil {
 		fmt.Printf("Avertissement: détachement du démon: %v (maintien au premier plan)\n", err)
-		return runViewerDaemon([]string{"--code", code, "--expires", expiresAtRFC})
+		return runViewerDaemon([]string{"--code", code, "--expires", expiresAtRFC, "--code-expires", activation.ExpiresAt})
 	}
 
 	notifyDesktop("RelaisDesk", fmt.Sprintf("Assistance prête ! Votre technicien peut se connecter.\nCode valide jusqu'au %s.", expStr))
@@ -421,14 +421,42 @@ func handleActivationAndLaunch(code string) error {
 	return nil
 }
 
-func spawnViewerDaemon(code, expiresAt string) error {
+func spawnViewerDaemon(code, expiresAt, codeExpiresAt string) error {
 	binPath, err := os.Executable()
 	if err != nil {
 		binPath = "/usr/bin/relaisdesk-viewer"
 	}
-	cmd := exec.Command(binPath, "daemon", "--code", code, "--expires", expiresAt)
+	// Pass the viewer code through a one-shot 0600 temp file so it never appears in /proc/<pid>/cmdline.
+	codeTmp, err := os.CreateTemp("", "relaisdesk-viewer-code-*")
+	if err != nil {
+		return err
+	}
+	codeFile := codeTmp.Name()
+	if err := os.Chmod(codeFile, 0o600); err != nil {
+		_ = codeTmp.Close()
+		_ = os.Remove(codeFile)
+		return err
+	}
+	if _, err := codeTmp.WriteString(code); err != nil {
+		_ = codeTmp.Close()
+		_ = os.Remove(codeFile)
+		return err
+	}
+	if err := codeTmp.Close(); err != nil {
+		_ = os.Remove(codeFile)
+		return err
+	}
+	args := []string{"daemon", "--code-file", codeFile, "--expires", expiresAt}
+	if codeExpiresAt != "" {
+		args = append(args, "--code-expires", codeExpiresAt)
+	}
+	cmd := exec.Command(binPath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(codeFile)
+		return err
+	}
+	return nil
 }
 
 func runViewerDaemon(args []string) error {
@@ -436,19 +464,32 @@ func runViewerDaemon(args []string) error {
 		return fmt.Errorf("accès permanent installé : démon temporaire refusé")
 	}
 	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
-	codeFlag := fs.String("code", "", "Code viewer")
+	codeFlag := fs.String("code", "", "Code viewer (compatibilité)")
+	codeFileFlag := fs.String("code-file", "", "Fichier temporaire 0600 contenant le code viewer")
 	expiresFlag := fs.String("expires", "", "Date expiration du jeton actuel")
-	if err := fs.Parse(args); err != nil || *codeFlag == "" {
+	codeExpiresFlag := fs.String("code-expires", "", "Date expiration du code viewer")
+	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("paramètres invalides pour le démon viewer")
 	}
-	code := strings.ToUpper(strings.TrimSpace(*codeFlag))
+	rawCode := strings.TrimSpace(*codeFlag)
+	if *codeFileFlag != "" {
+		content, readErr := os.ReadFile(*codeFileFlag)
+		_ = os.Remove(*codeFileFlag)
+		if readErr == nil {
+			rawCode = strings.TrimSpace(string(content))
+		}
+	}
+	if rawCode == "" {
+		return fmt.Errorf("paramètres invalides pour le démon viewer")
+	}
+	code := strings.ToUpper(rawCode)
 
 	logger, logCloser := initViewerDaemonLogger()
 	if logCloser != nil {
 		defer logCloser()
 	}
 
-	logger.Printf("=== Démarrage du démon RelaisDesk Viewer (code: %s, PID: %d) ===", code, os.Getpid())
+	logger.Printf("=== Démarrage du démon RelaisDesk Viewer (PID: %d) ===", os.Getpid())
 
 	// Gestion du fichier PID
 	pidPath := getViewerPIDPath()
@@ -466,6 +507,12 @@ func runViewerDaemon(args []string) error {
 	if *expiresFlag != "" {
 		if t, err := time.Parse(time.RFC3339, *expiresFlag); err == nil {
 			expiresAt = t
+		}
+	}
+	var codeExpiresAt time.Time
+	if *codeExpiresFlag != "" {
+		if t, err := time.Parse(time.RFC3339, *codeExpiresFlag); err == nil {
+			codeExpiresAt = t
 		}
 	}
 
@@ -502,6 +549,14 @@ func runViewerDaemon(args []string) error {
 			return nil
 
 		case <-ticker.C:
+			// 0. Appliquer l'expiration du code temporaire (parité Windows/macOS)
+			if !codeExpiresAt.IsZero() && time.Now().After(codeExpiresAt) {
+				logger.Printf("Code d'assistance temporaire expiré. Arrêt de RustDesk et nettoyage de la session.")
+				terminateRustDesk()
+				cleanupViewerSession(authorization)
+				return nil
+			}
+
 			// 1. Vérifier si RustDesk est toujours en cours d'exécution
 			if !isRustDeskRunning() {
 				consecutiveNotRunning++
@@ -522,6 +577,12 @@ func runViewerDaemon(args []string) error {
 				issued, err := getViewerNetworkToken(code, authorization.DevicePublicKey)
 				if err != nil {
 					logger.Printf("Avertissement: échec renouvellement jeton: %v", err)
+					if time.Now().After(authorization.ExpiresAt) {
+						logger.Printf("Jeton réseau expiré sans renouvellement possible. Nettoyage et arrêt de la session.")
+						terminateRustDesk()
+						cleanupViewerSession(authorization)
+						return nil
+					}
 				} else {
 					newExp, valErr := validateViewerNetworkTokenResponse(issued)
 					if valErr != nil {
@@ -623,9 +684,9 @@ func initViewerDaemonLogger() (*log.Logger, func()) {
 		home = os.Getenv("HOME")
 	}
 	logDir := filepath.Join(home, ".local", "share", "relaisdesk")
-	_ = os.MkdirAll(logDir, 0o755)
+	_ = os.MkdirAll(logDir, 0o700)
 	logPath := filepath.Join(logDir, "viewer.log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return log.Default(), nil
 	}

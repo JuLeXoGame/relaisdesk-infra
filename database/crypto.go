@@ -180,20 +180,27 @@ func GetCryptoQuoteByID(db *sql.DB, id int64) (*CryptoQuote, error) {
 	`, id))
 }
 
+const cryptoQuoteColumnsAliased = `
+	q.id, q.order_id, q.asset, q.amount_crypto, q.rate_eur, q.rate_source,
+	q.quoted_at, q.expires_at, q.pay_address, q.dest_tag,
+	q.status, q.txid, q.sender, q.confirmations
+`
+
 // ListOpenCryptoQuotes returns the matchable quotes of an asset for the OKX
-// deposit watcher: pending quotes plus recently expired ones (a deposit
-// credited shortly after expiry still pays). Pending rows come first,
-// oldest first, so the matcher prefers them.
+// deposit watcher: pending quotes plus recently expired ones belonging to
+// orders that are still pending. Pending rows come first, oldest first.
 func ListOpenCryptoQuotes(db *sql.DB, asset string, expiredSince time.Time, limit int) ([]CryptoQuote, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	rows, err := db.Query(`
-		SELECT `+cryptoQuoteColumns+`
-		FROM crypto_quotes
-		WHERE asset = ?
-		  AND (status = 'pending' OR (status = 'expired' AND expires_at > ?))
-		ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END ASC, id ASC
+		SELECT `+cryptoQuoteColumnsAliased+`
+		FROM crypto_quotes q
+		JOIN orders o ON o.order_id = q.order_id
+		WHERE q.asset = ?
+		  AND o.status = 'pending'
+		  AND (q.status = 'pending' OR (q.status = 'expired' AND q.expires_at > ?))
+		ORDER BY CASE q.status WHEN 'pending' THEN 0 ELSE 1 END ASC, q.id ASC
 		LIMIT ?
 	`, asset, expiredSince.UTC().Format(time.RFC3339), limit)
 	if err != nil {
@@ -320,4 +327,53 @@ func ListCryptoPaymentsByOrder(db *sql.DB, orderID string) ([]CryptoPayment, err
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// IsSeenCryptoDeposit reports whether an OKX deposit id was already observed
+// (either matched to a quote or quarantined for manual reconciliation).
+func IsSeenCryptoDeposit(db *sql.DB, depID string) (bool, error) {
+	depID = strings.TrimSpace(depID)
+	if depID == "" {
+		return false, nil
+	}
+	var exists int
+	err := db.QueryRow(`SELECT 1 FROM crypto_seen_deposits WHERE dep_id = ?`, depID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && exists == 1, err
+}
+
+// RecordSeenCryptoDeposit persistently records an observed OKX deposit id
+// (status='matched' or 'unmatched_manual') so later quotes can never claim a
+// previously unmatched deposit. Returns true if newly recorded.
+func RecordSeenCryptoDeposit(db *sql.DB, depID, asset, txid, amount, status, orderID string) (bool, error) {
+	depID = strings.TrimSpace(depID)
+	if depID == "" {
+		return false, errors.New("dep_id requis")
+	}
+	res, err := db.Exec(`
+		INSERT OR IGNORE INTO crypto_seen_deposits (dep_id, asset, txid, amount, status, order_id, seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, depID, strings.ToUpper(strings.TrimSpace(asset)), strings.TrimSpace(txid), strings.TrimSpace(amount),
+		strings.TrimSpace(status), strings.TrimSpace(orderID), time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ExtendOrderExpiryForCrypto ensures a pending order's expires_at stays at
+// least minExpiresAt so hourly order expiration cannot cancel an order while
+// a freshly refreshed crypto quote (and its on-chain grace window) is live.
+func ExtendOrderExpiryForCrypto(db *sql.DB, orderID string, minExpiresAt time.Time) error {
+	target := minExpiresAt.UTC().Format(time.RFC3339)
+	_, err := db.Exec(`
+		UPDATE orders
+		SET expires_at = ?
+		WHERE order_id = ? AND status = 'pending'
+		  AND (expires_at IS NULL OR julianday(expires_at) < julianday(?))
+	`, target, orderID, target)
+	return err
 }

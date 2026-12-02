@@ -2,6 +2,14 @@
   const params = new URLSearchParams(window.location.search);
   const port = params.get('port');
   const state = params.get('state');
+  const proto = params.get('proto');
+
+  // Scrub OAuth loopback parameters from the address bar immediately.
+  if (window.location.search && window.history && window.history.replaceState) {
+    try {
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch (_) {}
+  }
 
   const messageBox = document.getElementById('authMessage');
   const googleSection = document.getElementById('googleSection');
@@ -25,34 +33,86 @@
     }
   }
 
-  // Validate query parameters
+  // Validate query parameters strictly (state must be hex/alphanumeric >= 16 chars)
   const portNum = parseInt(port, 10);
-  if (!port || isNaN(portNum) || portNum < 1024 || portNum > 65535 || !state || state.length < 16) {
+  if (!port || !/^\d+$/.test(port) || isNaN(portNum) || portNum < 1024 || portNum > 65535 || !state || !/^[A-Za-z0-9_-]{16,128}$/.test(state)) {
     showMessage('Paramètres de connexion invalides ou expirés. Veuillez relancer la connexion depuis votre application RelaisDesk Technicien.', true);
     if (googleSection) googleSection.style.display = 'none';
     return;
   }
 
-  function handleDesktopGoogleLogin(response) {
+  function submitPostForm(callbackBase, credential) {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = callbackBase;
+    form.style.display = 'none';
+    const credInput = document.createElement('input');
+    credInput.type = 'hidden';
+    credInput.name = 'credential';
+    credInput.value = credential;
+    const stateInput = document.createElement('input');
+    stateInput.type = 'hidden';
+    stateInput.name = 'state';
+    stateInput.value = state;
+    form.appendChild(credInput);
+    form.appendChild(stateInput);
+    document.body.appendChild(form);
+    form.submit();
+  }
+
+  async function handleDesktopGoogleLogin(response) {
     if (!response || !response.credential) {
       showMessage('Impossible de récupérer les informations de connexion Google.', true);
       return;
     }
 
-    showMessage('✓ Connexion Google confirmée. Redirection vers RelaisDesk Technicien en cours…', false);
+    showMessage('✓ Connexion Google confirmée. Transmission sécurisée vers RelaisDesk Technicien…', false);
     if (googleSection) googleSection.style.display = 'none';
 
-    const callbackUrl = 'http://127.0.0.1:' + portNum + '/callback?credential=' + encodeURIComponent(response.credential) + '&state=' + encodeURIComponent(state);
+    const callbackBase = 'http://127.0.0.1:' + portNum + '/callback';
 
+    // Prefer POST body over query string so the Google ID token never enters
+    // browser history, Referer headers, or local navigation logs.
+    try {
+      const resp = await fetch(callbackBase, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ credential: response.credential, state })
+      });
+      if (resp.ok) {
+        showMessage('✓ Connexion transmise à RelaisDesk Technicien ! Vous pouvez fermer cet onglet.', false);
+        if (redirectHelp) redirectHelp.style.display = 'none';
+        setTimeout(() => { try { window.close(); } catch (_) {} }, 2500);
+        return;
+      }
+    } catch (_) {
+      // Fall through: either Private Network Access blocked fetch() or a legacy v1.0.0 client is listening.
+    }
+
+    if (proto === 'post') {
+      // Modern desktop client: never put the credential in a URL; fall back to a POST form submission.
+      if (fallbackLink) {
+        fallbackLink.href = '#';
+        fallbackLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          submitPostForm(callbackBase, response.credential);
+        });
+      }
+      if (redirectHelp) redirectHelp.style.display = 'block';
+      submitPostForm(callbackBase, response.credential);
+      return;
+    }
+
+    // Backward-compatible fallback for already-installed v1.0.0 desktop launchers
+    // that have not yet been updated to POST callback support.
+    const legacyCallbackUrl = callbackBase + '?credential=' + encodeURIComponent(response.credential) + '&state=' + encodeURIComponent(state);
     if (fallbackLink) {
-      fallbackLink.href = callbackUrl;
+      fallbackLink.href = legacyCallbackUrl;
     }
     if (redirectHelp) {
       redirectHelp.style.display = 'block';
     }
-
-    // Redirect immediately to local loopback server
-    window.location.href = callbackUrl;
+    window.location.href = legacyCallbackUrl;
   }
 
   function initGoogleSignIn() {

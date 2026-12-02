@@ -235,13 +235,18 @@ func launchRustDesk(rustdeskPath string, targetID ...string) error {
 }
 
 func terminateRustDesk() {
-	_ = exec.Command("pkill", "-9", "-f", "rustdesk").Run()
-	_ = exec.Command("pkill", "-9", "-f", "RelaisDesk").Run()
+	// Target ONLY the embedded/standalone RustDesk engine binaries — NEVER
+	// `pkill -f RelaisDesk` which would match and SIGKILL RelaisDesk_Technicien itself!
+	_ = exec.Command("pkill", "-9", "-x", "rustdesk").Run()
+	_ = exec.Command("pkill", "-9", "-f", "RelaisDeskEngine.app/Contents/MacOS/RelaisDesk").Run()
+	_ = exec.Command("pkill", "-9", "-f", "RustDesk.app/Contents/MacOS/RustDesk").Run()
 }
 
 func isRustDeskRunning() bool {
-	cmd := exec.Command("pgrep", "-ix", "rustdesk")
-	return cmd.Run() == nil
+	if exec.Command("pgrep", "-ix", "rustdesk").Run() == nil {
+		return true
+	}
+	return exec.Command("pgrep", "-f", "RelaisDeskEngine.app/Contents/MacOS/RelaisDesk").Run() == nil
 }
 
 func launchRustDeskBackground(rustdeskPath string) error {
@@ -270,16 +275,24 @@ func launchRustDeskSession(rustdeskPath string, targetID string, password ...str
 }
 
 func launchRustDeskSessionCmd(rustdeskPath string, targetID string, password ...string) (*exec.Cmd, error) {
-	cleanID := strings.ReplaceAll(strings.TrimSpace(targetID), " ", "")
-	if cleanID == "" {
-		return nil, fmt.Errorf("identifiant distant manquant")
+	cleanID, err := validateConnectTargetID(targetID)
+	if err != nil {
+		return nil, err
 	}
 	args := []string{"--connect", cleanID}
+	var pwdFile string
 	if len(password) > 0 && strings.TrimSpace(password[0]) != "" {
-		args = append(args, strings.TrimSpace(password[0]))
+		pwdFile, err = writeConnectPasswordFile(strings.TrimSpace(password[0]))
+		if err != nil {
+			return nil, fmt.Errorf("préparation du mot de passe de session: %w", err)
+		}
+		args = append(args, "--connect-password-file", pwdFile)
 	}
 	cmd := exec.Command(rustdeskPath, args...)
 	if err := cmd.Start(); err != nil {
+		if pwdFile != "" {
+			_ = os.Remove(pwdFile)
+		}
 		return nil, err
 	}
 	return cmd, nil

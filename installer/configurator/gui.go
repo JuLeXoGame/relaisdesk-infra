@@ -1681,6 +1681,9 @@ func showDashboardScreenInner(email, expiresAt string, silent bool, targetTab ..
 			mainSplit.Offset = sidebarSplitOffset(collapsed, 0, 0)
 
 			// Polling automatique toutes les 30 secondes pour rafraîchir codes et postes
+			if dashboardCancel != nil {
+				close(dashboardCancel)
+			}
 			currentCancel := make(chan struct{})
 			dashboardCancel = currentCancel
 			pollToken := sessionToken
@@ -1697,16 +1700,17 @@ func showDashboardScreenInner(email, expiresAt string, silent bool, targetTab ..
 						}
 						latestDash, err1 := getDashboard(token)
 						var latestDevs []DeviceItem
+						var latestFolders []DeviceFolderItem
 						var err2 error
 						if fleetTabVisible.Load() {
 							latestDevs, err2 = listTechnicianDevices(token)
-							latestFolders, _ := listTechnicianFolders(token)
-							if latestFolders != nil {
-								foldersResp = latestFolders
-							}
+							latestFolders, _ = listTechnicianFolders(token)
 						}
 						if (err1 == nil && latestDash != nil) || (err2 == nil && latestDevs != nil) {
 							fyne.Do(func() {
+								if latestFolders != nil {
+									foldersResp = latestFolders
+								}
 								if latestDash != nil {
 									listContainer.Content = buildCodesList(latestDash.Codes, email, expiresAt)
 									listContainer.Refresh()
@@ -1897,6 +1901,10 @@ func showDashboardScreenInner(email, expiresAt string, silent bool, targetTab ..
 					go func() { _ = customerLogout(ct) }()
 				}
 				clearCustomerSession()
+				if sessionNetworkAuthorization != nil && sessionNetworkAuthorization.TokenFile != "" {
+					stopInterventionBridges(sessionNetworkAuthorization.TokenFile)
+				}
+				terminateRustDesk()
 				cleanupRustDesk2Toml()
 				removeNetworkToken(sessionNetworkAuthorization)
 				ClearLicense()

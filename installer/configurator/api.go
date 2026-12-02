@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -562,7 +563,7 @@ func generateTechnicianPermanentCode(token, alias, notes string) (*TechnicianEnr
 
 func deleteTechnicianDevice(token, deviceID string) error {
 	var res map[string]interface{}
-	return doTechnicianReq(http.MethodDelete, "/api/v1/technician/devices/"+deviceID, token, nil, &res)
+	return doTechnicianReq(http.MethodDelete, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, nil, &res)
 }
 
 func updateTechnicianDeviceAlias(token, deviceID, alias, notes string) error {
@@ -571,7 +572,7 @@ func updateTechnicianDeviceAlias(token, deviceID, alias, notes string) error {
 		"notes": strings.TrimSpace(notes),
 	}
 	var res map[string]interface{}
-	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+deviceID, token, req, &res)
+	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, req, &res)
 }
 
 type DeviceFolderItem struct {
@@ -620,7 +621,7 @@ func updateTechnicianFolder(token, folderID, name string) error {
 	var envelope struct {
 		Folder DeviceFolderItem `json:"folder"`
 	}
-	return doTechnicianReq(http.MethodPut, "/api/v1/technician/device-folders/"+folderID, token, req, &envelope)
+	return doTechnicianReq(http.MethodPut, "/api/v1/technician/device-folders/"+url.PathEscape(folderID), token, req, &envelope)
 }
 
 func moveTechnicianFolder(token, folderID, parentFolderID string) error {
@@ -628,12 +629,12 @@ func moveTechnicianFolder(token, folderID, parentFolderID string) error {
 		"parent_folder_id": strings.TrimSpace(parentFolderID),
 	}
 	var res map[string]any
-	return doTechnicianReq(http.MethodPut, "/api/v1/technician/device-folders/"+folderID, token, req, &res)
+	return doTechnicianReq(http.MethodPut, "/api/v1/technician/device-folders/"+url.PathEscape(folderID), token, req, &res)
 }
 
 func deleteTechnicianFolder(token, folderID string) error {
 	var res map[string]interface{}
-	return doTechnicianReq(http.MethodDelete, "/api/v1/technician/device-folders/"+folderID, token, nil, &res)
+	return doTechnicianReq(http.MethodDelete, "/api/v1/technician/device-folders/"+url.PathEscape(folderID), token, nil, &res)
 }
 
 func updateTechnicianDevice(token, deviceID, alias, notes, folderID string, macAddress ...string) error {
@@ -646,7 +647,7 @@ func updateTechnicianDevice(token, deviceID, alias, notes, folderID string, macA
 		req["mac_address"] = strings.TrimSpace(macAddress[0])
 	}
 	var res map[string]interface{}
-	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+deviceID, token, req, &res)
+	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, req, &res)
 }
 
 func updateTechnicianDeviceFolder(token, deviceID, folderID string) error {
@@ -654,7 +655,7 @@ func updateTechnicianDeviceFolder(token, deviceID, folderID string) error {
 		"folder_id": strings.TrimSpace(folderID),
 	}
 	var res map[string]interface{}
-	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+deviceID, token, req, &res)
+	return doTechnicianReq(http.MethodPut, "/api/v1/technician/devices/"+url.PathEscape(deviceID), token, req, &res)
 }
 
 // isTLSError checks if an error is a TLS-related error (certificate expired, untrusted, etc.)

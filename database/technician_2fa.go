@@ -66,14 +66,18 @@ func SendTechnician2FAEmailCode(db *sql.DB, challengeToken string) (code string,
 	var expiresRaw any
 	var attempts int
 	var lastSentRaw sql.NullString
+	var emailCodeAllowed int
 
 	err = db.QueryRow(`
-		SELECT email, expires_at, attempts, email_code_sent_at
+		SELECT email, expires_at, attempts, email_code_sent_at, COALESCE(email_code_allowed, 1)
 		FROM technician_2fa_challenges
 		WHERE challenge_token = ?
-	`, hashSessionToken(challengeToken)).Scan(&emailVal, &expiresRaw, &attempts, &lastSentRaw)
+	`, hashSessionToken(challengeToken)).Scan(&emailVal, &expiresRaw, &attempts, &lastSentRaw, &emailCodeAllowed)
 	if err != nil {
 		return "", "", errors.New("session de vérification invalide ou expirée")
+	}
+	if emailCodeAllowed == 0 {
+		return "", "", errors.New("la vérification par e-mail n'est pas autorisée pour cette connexion ; utilisez votre application d'authentification ou un code de secours")
 	}
 	expiry, e := ParseSQLiteTime(expiresRaw)
 	if e != nil || !expiry.After(now) || attempts >= max2FAAttempts {
@@ -313,10 +317,15 @@ func completeTechnicianLogin(db *sql.DB, lic *License, email, optionalCode, pass
 		return nil, nil, err
 	}
 	now := time.Now().UTC()
+	isAdmin := strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN")
+	emailCodeAllowed := 1
+	if isAdmin {
+		emailCodeAllowed = 0
+	}
 	res := &TechnicianAuthResult{LicenseID: lic.LicenseID, Email: email, ExpiresAt: lic.ExpiresAt}
 	if enabled && strings.TrimSpace(optionalCode) == "" {
-		// Check if a valid trusted device token was provided
-		if len(deviceToken) > 0 && strings.TrimSpace(deviceToken[0]) != "" {
+		// Trusted device bypass is never granted for ADMIN licences.
+		if !isAdmin && len(deviceToken) > 0 && strings.TrimSpace(deviceToken[0]) != "" {
 			dT := strings.TrimSpace(deviceToken[0])
 			var exists int
 			err = tx.QueryRow(`
@@ -345,7 +354,7 @@ func completeTechnicianLogin(db *sql.DB, lic *License, email, optionalCode, pass
 		if _, err = tx.Exec("DELETE FROM technician_2fa_challenges WHERE license_id=? AND email=? COLLATE NOCASE", lic.LicenseID, email); err != nil {
 			return nil, nil, err
 		}
-		if _, err = tx.Exec("INSERT INTO technician_2fa_challenges(challenge_token,license_id,email,created_at,expires_at,attempts,team_member_id) VALUES (?,?,?,?,?,0,?)", hashSessionToken(token), lic.LicenseID, email, now.Format(time.RFC3339), now.Add(technician2FAChallengeLifetime).Format(time.RFC3339), memberID); err != nil {
+		if _, err = tx.Exec("INSERT INTO technician_2fa_challenges(challenge_token,license_id,email,created_at,expires_at,attempts,team_member_id,email_code_allowed) VALUES (?,?,?,?,?,0,?,?)", hashSessionToken(token), lic.LicenseID, email, now.Format(time.RFC3339), now.Add(technician2FAChallengeLifetime).Format(time.RFC3339), memberID, emailCodeAllowed); err != nil {
 			return nil, nil, err
 		}
 		res.Requires2FA = true
@@ -353,6 +362,7 @@ func completeTechnicianLogin(db *sql.DB, lic *License, email, optionalCode, pass
 	} else {
 		if enabled {
 			if err = consumeMFACodeTx(tx, lic.LicenseID, email, optionalCode, now); err != nil {
+				_ = tx.Commit()
 				return nil, nil, err
 			}
 		}
@@ -403,7 +413,6 @@ func ValidateTechnicianGoogle(db *sql.DB, email, optionalCode string, extra ...s
 }
 
 func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode string, deviceToken ...string) (*TechnicianAuthResult, *License, error) {
-	wasAdmin := strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN")
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -414,8 +423,10 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 	if err != nil {
 		return nil, nil, err
 	}
-	if wasAdmin && !strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN") {
-		return nil, nil, errors.New("droits administrateur retirés")
+	// Google OAuth is never permitted to authenticate an ADMIN licence (would
+	// bypass the password/key separation enforced on /api/v1/admin/login).
+	if strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN") {
+		return nil, nil, errors.New("la connexion Google n'est pas autorisée pour les comptes administrateur")
 	}
 
 	memberID, err := technicianMemberTx(tx, lic.LicenseID, email)
@@ -432,28 +443,8 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 	res := &TechnicianAuthResult{LicenseID: lic.LicenseID, Email: email, ExpiresAt: lic.ExpiresAt}
 
 	if enabled && strings.TrimSpace(optionalCode) == "" {
-		// Check if a valid trusted device token was provided
-		if len(deviceToken) > 0 && strings.TrimSpace(deviceToken[0]) != "" {
-			dT := strings.TrimSpace(deviceToken[0])
-			var exists int
-			err = tx.QueryRow(`
-				SELECT 1 FROM customer_trusted_devices
-				WHERE device_token_hash = ? AND email = ? COLLATE NOCASE AND expires_at > ?
-			`, hashSessionToken(dT), email, now.Format(time.RFC3339)).Scan(&exists)
-			if err == nil && exists == 1 {
-				_, _ = tx.Exec(`UPDATE customer_trusted_devices SET last_used_at = ? WHERE device_token_hash = ?`, now.Format(time.RFC3339), hashSessionToken(dT))
-				res.Requires2FA = false
-				res.SessionToken, err = createMemberTechnicianSessionTx(tx, lic.LicenseID, memberID, now)
-				if err != nil {
-					return nil, nil, err
-				}
-				if err = tx.Commit(); err != nil {
-					return nil, nil, err
-				}
-				return res, lic, nil
-			}
-		}
-
+		// Mirror AuthenticateCustomerGoogle: Google authenticates only the first
+		// factor, so trusted-device bypass and email-OTP (same mailbox) are disabled.
 		token, e := generateSecureToken()
 		if e != nil {
 			return nil, nil, e
@@ -461,7 +452,7 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 		if _, err = tx.Exec("DELETE FROM technician_2fa_challenges WHERE license_id=? AND email=? COLLATE NOCASE", lic.LicenseID, email); err != nil {
 			return nil, nil, err
 		}
-		if _, err = tx.Exec("INSERT INTO technician_2fa_challenges(challenge_token,license_id,email,created_at,expires_at,attempts,team_member_id) VALUES (?,?,?,?,?,0,?)", hashSessionToken(token), lic.LicenseID, email, now.Format(time.RFC3339), now.Add(technician2FAChallengeLifetime).Format(time.RFC3339), memberID); err != nil {
+		if _, err = tx.Exec("INSERT INTO technician_2fa_challenges(challenge_token,license_id,email,created_at,expires_at,attempts,team_member_id,email_code_allowed) VALUES (?,?,?,?,?,0,?,0)", hashSessionToken(token), lic.LicenseID, email, now.Format(time.RFC3339), now.Add(technician2FAChallengeLifetime).Format(time.RFC3339), memberID); err != nil {
 			return nil, nil, err
 		}
 		res.Requires2FA = true
@@ -469,6 +460,7 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 	} else {
 		if enabled {
 			if err = consumeMFACodeTx(tx, lic.LicenseID, email, optionalCode, now); err != nil {
+				_ = tx.Commit()
 				return nil, nil, err
 			}
 		}

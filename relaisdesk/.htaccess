@@ -2,14 +2,15 @@
   RewriteEngine On
 
   # Forcer HTTPS (compatible proxy OVH : n'agit que si aucun des deux
-  # indicateurs n'annonce déjà HTTPS).
+  # indicateurs n'annonce dÃ©jÃ  HTTPS).
   RewriteCond %{HTTPS} off
   RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301,NE]
 
-  # URL canonique sans www (cohérent avec les balises canonical).
+  # URL canonique sans www (cohÃ©rent avec les balises canonical).
   RewriteCond %{HTTP_HOST} ^www\.relaisdesk\.fr$ [NC]
-  RewriteRule ^ https://relaisdesk.fr%{REQUEST_URI} [L,R=301,NE]
+  RewriteCond %{THE_REQUEST} \s/+([^?\s]*)
+  RewriteRule ^ https://relaisdesk.fr/%1 [R=301,L,NE]
 </IfModule>
 
 <IfModule mod_expires.c>
@@ -49,7 +50,19 @@
 </IfModule>
 
 ErrorDocument 404 /404.html
-# HSTS : le site est servi uniquement en HTTPS (sans includeSubDomains ni preload).
+
+# DÃ©tection HTTPS compatible avec le proxy inverse OVH (HTTPS direct ou X-Forwarded-Proto).
+<IfModule mod_setenvif.c>
+  SetEnvIf HTTPS on IS_HTTPS
+  SetEnvIfNoCase X-Forwarded-Proto "^https$" IS_HTTPS
+</IfModule>
+
+# HSTS et en-tÃªtes de sÃ©curitÃ© globaux (les sous-dossiers client/, technicien/,
+# admin/ surchargent avec leurs rÃ¨gles plus strictes).
 <IfModule mod_headers.c>
-    Header always set Strict-Transport-Security "max-age=31536000" "expr=%{HTTPS} == 'on'"
+  Header always set Strict-Transport-Security "max-age=31536000" env=IS_HTTPS
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
 </IfModule>

@@ -81,16 +81,16 @@ func QueueDeviceUpdate(db *sql.DB, targetDeviceID string, customerID int64, lice
 	return tx.Commit()
 }
 
-// PopPendingDeviceUpdate retrieves and marks as dispatched any pending update for a device.
-func PopPendingDeviceUpdate(tx *sql.Tx, deviceID string) (string, error) {
+// PeekPendingDeviceUpdate returns the oldest pending update request ID and
+// target version without marking it dispatched yet.
+func PeekPendingDeviceUpdate(tx *sql.Tx, deviceID string) (int, string, error) {
 	if tx == nil {
-		return "", errors.New("transaction requise")
+		return 0, "", errors.New("transaction requise")
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	if deviceID == "" {
-		return "", nil
+		return 0, "", nil
 	}
-
 	var reqID int
 	var targetVersion string
 	err := tx.QueryRow(`
@@ -101,25 +101,39 @@ func PopPendingDeviceUpdate(tx *sql.Tx, deviceID string) (string, error) {
 	).Scan(&reqID, &targetVersion)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+			return 0, "", nil
 		}
-		return "", err
+		return 0, "", err
 	}
-
-	now := time.Now().UTC()
-	_, err = tx.Exec(`
-		UPDATE device_update_requests
-		SET status='dispatched', dispatched_at=?
-		WHERE id=?`,
-		now, reqID,
-	)
-	if err != nil {
-		return "", err
-	}
-
 	targetVersion = strings.TrimSpace(targetVersion)
 	if targetVersion == "" {
 		targetVersion = "1.0.0"
+	}
+	return reqID, targetVersion, nil
+}
+
+// MarkDeviceUpdateDispatched marks a previously peeked update request as dispatched.
+func MarkDeviceUpdateDispatched(tx *sql.Tx, reqID int) error {
+	if tx == nil || reqID <= 0 {
+		return errors.New("requête de mise à jour invalide")
+	}
+	_, err := tx.Exec(`
+		UPDATE device_update_requests
+		SET status='dispatched', dispatched_at=?
+		WHERE id=? AND status='pending'`,
+		time.Now().UTC(), reqID,
+	)
+	return err
+}
+
+// PopPendingDeviceUpdate retrieves and marks as dispatched any pending update for a device.
+func PopPendingDeviceUpdate(tx *sql.Tx, deviceID string) (string, error) {
+	reqID, targetVersion, err := PeekPendingDeviceUpdate(tx, deviceID)
+	if err != nil || reqID == 0 {
+		return "", err
+	}
+	if err := MarkDeviceUpdateDispatched(tx, reqID); err != nil {
+		return "", err
 	}
 	return targetVersion, nil
 }

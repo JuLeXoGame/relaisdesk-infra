@@ -159,25 +159,12 @@ func enrollDeviceWithParkTokenTx(tx *sql.Tx, db *sql.DB, code, rustdeskID, hostn
 	if err != nil || !exp.After(time.Now()) {
 		return nil, ErrDeviceAuthorization
 	}
-	if useCount >= maxUses {
-		return nil, ErrDeviceLimit
-	}
 	if !activeDeviceLicense(tx, licenseID) {
 		return nil, ErrDeviceAuthorization
 	}
-	quotas, err := listFleetQuotas(tx, 0, licenseID)
-	if err != nil || len(quotas) != 1 {
-		return nil, ErrDeviceAuthorization
-	}
-	// Same downgrade guard as the per-device path.
-	if quotas[0].Used > quotas[0].Limit {
-		return nil, ErrDeviceLimit
-	}
-	// Idempotent replay: a runner that lost the first response (GPO/Intune
-	// retry, operator re-run, crash before saving state) must not burn a
-	// second fleet slot and token use. Same licence + same RustDesk ID +
-	// same proof key = same install (a reinstall mints a fresh key, so it
-	// still enrolls anew). The proof was already verified by the caller.
+	// Idempotent replay MUST run before max_uses and fleet quota checks so that
+	// the max_uses-th device retrying after a lost HTTP response recovers its
+	// existing device_id instead of failing with ErrDeviceLimit.
 	if rustdeskID != "" && publicKey != "" {
 		var existingID string
 		if err := tx.QueryRow("SELECT device_id FROM devices WHERE license_id=? AND rustdesk_id=? AND device_public_key=? AND enrollment_version=2 AND is_active=1", licenseID, rustdeskID, publicKey).Scan(&existingID); err == nil {
@@ -189,6 +176,18 @@ func enrollDeviceWithParkTokenTx(tx *sql.Tx, db *sql.DB, code, rustdeskID, hostn
 			}
 			return GetDeviceByID(db, existingID)
 		}
+	}
+	if useCount >= maxUses {
+		return nil, ErrDeviceLimit
+	}
+	quotas, err := listFleetQuotas(tx, 0, licenseID)
+	if err != nil || len(quotas) != 1 {
+		return nil, ErrDeviceAuthorization
+	}
+	// Unlike per-device invitations (which pre-insert a row counted in Used),
+	// park tokens insert a brand-new row below, so Used >= Limit must block.
+	if quotas[0].Used >= quotas[0].Limit {
+		return nil, ErrDeviceLimit
 	}
 	// Atomic cap: concurrent waves cannot overshoot max_uses (immediate
 	// transactions serialize writers, and the conditional UPDATE is the

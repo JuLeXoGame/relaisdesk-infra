@@ -294,16 +294,24 @@ func restartRustDeskForConfig(rustdeskPath string) error {
 }
 
 func launchRustDeskSessionCmd(rustdeskPath string, targetID string, password ...string) (*exec.Cmd, error) {
-	cleanID := strings.ReplaceAll(strings.TrimSpace(targetID), " ", "")
-	if cleanID == "" {
-		return nil, fmt.Errorf("identifiant distant manquant")
+	cleanID, err := validateConnectTargetID(targetID)
+	if err != nil {
+		return nil, err
 	}
 	args := []string{"--connect", cleanID}
+	var pwdFile string
 	if len(password) > 0 && strings.TrimSpace(password[0]) != "" {
-		args = append(args, strings.TrimSpace(password[0]))
+		pwdFile, err = writeConnectPasswordFile(strings.TrimSpace(password[0]))
+		if err != nil {
+			return nil, fmt.Errorf("préparation du mot de passe de session: %w", err)
+		}
+		args = append(args, "--connect-password-file", pwdFile)
 	}
 	cmd := exec.Command(rustdeskPath, args...)
 	if err := cmd.Start(); err != nil {
+		if pwdFile != "" {
+			_ = os.Remove(pwdFile)
+		}
 		return nil, err
 	}
 	return cmd, nil

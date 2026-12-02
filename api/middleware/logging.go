@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	dbpkg "database"
 	"database/sql"
@@ -18,6 +19,20 @@ import (
 	"sync"
 	"time"
 )
+
+type authPendingContextKey struct{}
+
+// MarkAuthPending signals to StrictAuthLimiter that a 200 OK response is an
+// intermediate step (e.g. requires_2fa challenge) rather than a completed login,
+// so it must not reset the IP's authentication failure counter.
+func MarkAuthPending(r *http.Request) {
+	if r == nil {
+		return
+	}
+	if flag, ok := r.Context().Value(authPendingContextKey{}).(*bool); ok && flag != nil {
+		*flag = true
+	}
+}
 
 // customResponseWriter wraps http.ResponseWriter to capture the status code.
 type customResponseWriter struct {
@@ -140,7 +155,11 @@ func (rl *ipRateLimiter) getOrCreate(ip string, now time.Time) *rateLimitEntry {
 		foundExpired := false
 
 		for k, v := range rl.limiters {
-			if (v.bannedUntil.IsZero() || now.After(v.bannedUntil)) && now.Sub(v.windowStart) > rl.window {
+			isBanned := !v.bannedUntil.IsZero() && now.Before(v.bannedUntil)
+			if isBanned {
+				continue
+			}
+			if now.Sub(v.windowStart) > rl.window {
 				delete(rl.limiters, k)
 				foundExpired = true
 				break
@@ -204,6 +223,8 @@ func RateLimit(limit int, window time.Duration) func(http.Handler) http.Handler 
 func DeviceRateLimit(ipLimit, deviceLimit int, window time.Duration) func(http.Handler) http.Handler {
 	ipLimiter := newIPRateLimiter(ipLimit, window)
 	deviceLimiter := newIPRateLimiter(deviceLimit, window)
+	badAuthLimiter := newIPRateLimiter(30, window)
+	const badAuthBan = 15 * time.Minute
 
 	allow := func(limiter *ipRateLimiter, key string) bool {
 		limiter.mu.Lock()
@@ -220,7 +241,17 @@ func DeviceRateLimit(ipLimit, deviceLimit int, window time.Duration) func(http.H
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !allow(ipLimiter, GetClientIP(r)) {
+			clientIP := GetClientIP(r)
+			badAuthLimiter.mu.Lock()
+			now := time.Now()
+			if e, ok := badAuthLimiter.limiters[clientIP]; ok && !e.bannedUntil.IsZero() && now.Before(e.bannedUntil) {
+				badAuthLimiter.mu.Unlock()
+				writeRateLimitExceeded(w)
+				return
+			}
+			badAuthLimiter.mu.Unlock()
+
+			if !allow(ipLimiter, clientIP) {
 				writeRateLimitExceeded(w)
 				return
 			}
@@ -245,14 +276,33 @@ func DeviceRateLimit(ipLimit, deviceLimit int, window time.Duration) func(http.H
 				}
 			}
 			if deviceID != "" {
-				// Unauthenticated identifiers must not retain request-sized map keys.
-				key := sha256.Sum256([]byte(deviceID))
+				// Scope the pre-auth per-device bucket by client IP as well so an
+				// unauthenticated attacker from another IP cannot exhaust a target
+				// machine's heartbeat budget before Ed25519 signature verification.
+				key := sha256.Sum256([]byte(clientIP + "\x00" + deviceID))
 				if !allow(deviceLimiter, string(key[:])) {
 					writeRateLimitExceeded(w)
 					return
 				}
 			}
-			next.ServeHTTP(w, r)
+			crw := &customResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+			next.ServeHTTP(crw, r)
+
+			if crw.statusCode == http.StatusUnauthorized {
+				badAuthLimiter.mu.Lock()
+				now := time.Now()
+				e := badAuthLimiter.getOrCreate(clientIP, now)
+				if now.Sub(e.windowStart) > badAuthLimiter.window {
+					e.failed = 0
+					e.windowStart = now
+				}
+				e.failed++
+				if e.failed >= badAuthLimiter.limit {
+					e.failed = 0
+					e.bannedUntil = now.Add(badAuthBan)
+				}
+				badAuthLimiter.mu.Unlock()
+			}
 		})
 	}
 }
@@ -421,6 +471,22 @@ func StrictAuthLimiter(limit int, window time.Duration, dbs ...*sql.DB) func(htt
 				return
 			}
 
+			// Enforce cross-route bans persisted by other StrictAuthLimiter instances.
+			if db != nil {
+				limiter.mu.Unlock()
+				banned, bannedUntil, err := dbpkg.IsIPBanned(db, ip, now.UTC())
+				limiter.mu.Lock()
+				entry = limiter.getOrCreate(ip, now)
+				if err == nil && banned {
+					entry.bannedUntil = bannedUntil
+					limiter.mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprintf(w, `{"error": "Trop de tentatives. Veuillez réessayer plus tard."}`)
+					return
+				}
+			}
+
 			if now.Sub(entry.windowStart) > limiter.window {
 				entry.count = 0
 				entry.windowStart = now
@@ -436,8 +502,10 @@ func StrictAuthLimiter(limit int, window time.Duration, dbs ...*sql.DB) func(htt
 			}
 			limiter.mu.Unlock()
 
+			authPending := false
+			reqWithCtx := r.WithContext(context.WithValue(r.Context(), authPendingContextKey{}, &authPending))
 			crw := &customResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-			next.ServeHTTP(crw, r)
+			next.ServeHTTP(crw, reqWithCtx)
 
 			limiter.mu.Lock()
 			defer limiter.mu.Unlock()
@@ -448,20 +516,25 @@ func StrictAuthLimiter(limit int, window time.Duration, dbs ...*sql.DB) func(htt
 
 			if crw.statusCode == http.StatusUnauthorized || crw.statusCode == http.StatusForbidden {
 				entry.failed++
+				bannedByDB := false
 				if db != nil {
 					isBanned, bannedUntil, err := dbpkg.RecordAuthFailure(db, ip, limit, banDuration, r.URL.Path)
 					if err == nil && isBanned {
 						entry.failed = 0
 						entry.bannedUntil = bannedUntil
+						bannedByDB = true
 					}
-				} else if entry.failed >= limit {
+				}
+				if !bannedByDB && entry.failed >= limit {
 					entry.failed = 0
 					entry.bannedUntil = time.Now().Add(banDuration)
 				}
 				return
 			}
 
-			if crw.statusCode < http.StatusBadRequest {
+			// Only clear failure counters on a completed 200 OK authentication
+			// (never on 202 Accepted or intermediate 2FA challenges).
+			if crw.statusCode == http.StatusOK && !authPending {
 				entry.failed = 0
 				if db != nil {
 					_ = dbpkg.RecordAuthSuccess(db, ip)

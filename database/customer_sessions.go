@@ -398,8 +398,9 @@ func ResetCustomerPassword(db *sql.DB, token, plainPassword, currentCode, secret
 	return sessionToken, email, identity.PublicID, nil
 }
 
-// ChangeCustomerPassword verifies the current password and updates to a new password.
-func ChangeCustomerPassword(db *sql.DB, email, oldPassword, newPassword string) error {
+// ChangeCustomerPassword verifies the current password (and active 2FA when enabled)
+// and updates to a new password, revoking existing sessions.
+func ChangeCustomerPassword(db *sql.DB, email, oldPassword, newPassword string, mfaCode ...string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	newHash, err := hashPassword(newPassword)
 	if err != nil {
@@ -410,9 +411,26 @@ func ChangeCustomerPassword(db *sql.DB, email, oldPassword, newPassword string) 
 		return err
 	}
 	defer tx.Rollback()
-	var oldHash sql.NullString
-	if err = tx.QueryRow("SELECT password_hash FROM customer_accounts WHERE email=? COLLATE NOCASE", email).Scan(&oldHash); err != nil || !oldHash.Valid || !checkPassword(oldHash.String, oldPassword) {
+	if err = verifyAccountPasswordTx(tx, email, oldPassword); err != nil {
+		_ = tx.Commit()
+		if strings.Contains(err.Error(), "verrouillé") {
+			return err
+		}
 		return errors.New("mot de passe actuel incorrect")
+	}
+	enabled, _, _, _, err := getMFAConfigTx(tx, "", email)
+	if err != nil {
+		return err
+	}
+	if enabled {
+		code := ""
+		if len(mfaCode) > 0 {
+			code = mfaCode[0]
+		}
+		if err = consumeMFACodeTx(tx, "", email, code, time.Now().UTC()); err != nil {
+			_ = tx.Commit()
+			return err
+		}
 	}
 	if _, err = tx.Exec("UPDATE customer_accounts SET password_hash=? WHERE email=? COLLATE NOCASE", newHash, email); err != nil {
 		return err

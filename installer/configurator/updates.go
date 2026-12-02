@@ -100,8 +100,15 @@ func checkForUpdate(ctx context.Context, apiBase string) (*UpdateInfo, error) {
 	}
 	info.Available = comparison > 0
 	targetName := "RelaisDesk_Technicien_Portable.exe"
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		targetName = "RelaisDesk_Technicien.deb"
+	case "darwin":
+		if runtime.GOARCH == "amd64" {
+			targetName = "RelaisDesk_Technicien_Mac_Intel.dmg"
+		} else {
+			targetName = "RelaisDesk_Technicien_Mac.dmg"
+		}
 	}
 	for _, artifact := range manifest.Artifacts {
 		if artifact.Name == targetName {

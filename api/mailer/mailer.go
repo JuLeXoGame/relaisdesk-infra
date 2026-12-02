@@ -679,6 +679,10 @@ func (m *Mailer) sendRawEmailWithReplyTo(toEmail, replyTo, subject, bodyText, at
 		}
 		defer client.Quit()
 
+		if err := client.Hello("relaisdesk.fr"); err != nil {
+			return fmt.Errorf("erreur EHLO SMTP (port 465) sur %s: %w", addr, err)
+		}
+
 		if m.User != "" && m.Password != "" {
 			auth := smtp.PlainAuth("", m.User, m.Password, m.Host)
 			if err := client.Auth(auth); err != nil {

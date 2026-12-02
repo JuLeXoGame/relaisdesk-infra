@@ -191,6 +191,53 @@ func getMFAConfigTx(tx *sql.Tx, licenseID, email string) (enabled bool, secret, 
 	return false, "", "", "", nil
 }
 
+const (
+	maxAccountMFAAttempts = 10
+	accountMFALockout     = 15 * time.Minute
+)
+
+func mfaLockedTx(tx *sql.Tx, table, field, value string, now time.Time) (bool, error) {
+	var lockedUntil sql.NullString
+	err := tx.QueryRow(`SELECT mfa_locked_until FROM `+table+` WHERE `+field+` = ? COLLATE NOCASE`, value).Scan(&lockedUntil)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !lockedUntil.Valid || lockedUntil.String == "" {
+		return false, nil
+	}
+	until, err := ParseSQLiteTime(lockedUntil.String)
+	if err != nil {
+		return false, err
+	}
+	if now.Before(until) {
+		return true, nil
+	}
+	return false, resetMFAFailuresTx(tx, table, field, value)
+}
+
+func recordMFAFailureTx(tx *sql.Tx, table, field, value string, now time.Time) error {
+	var attempts int
+	if err := tx.QueryRow(`SELECT COALESCE(failed_mfa_attempts, 0) FROM `+table+` WHERE `+field+` = ? COLLATE NOCASE`, value).Scan(&attempts); err != nil {
+		return err
+	}
+	attempts++
+	if attempts >= maxAccountMFAAttempts {
+		_, err := tx.Exec(`UPDATE `+table+` SET failed_mfa_attempts=?, mfa_locked_until=? WHERE `+field+` = ? COLLATE NOCASE`,
+			attempts, now.Add(accountMFALockout).Format(time.RFC3339), value)
+		return err
+	}
+	_, err := tx.Exec(`UPDATE `+table+` SET failed_mfa_attempts=? WHERE `+field+` = ? COLLATE NOCASE`, attempts, value)
+	return err
+}
+
+func resetMFAFailuresTx(tx *sql.Tx, table, field, value string) error {
+	_, err := tx.Exec(`UPDATE `+table+` SET failed_mfa_attempts=0, mfa_locked_until=NULL WHERE `+field+` = ? COLLATE NOCASE`, value)
+	return err
+}
+
 // Verification, one-time consumption and session creation must share a transaction.
 func consumeMFACodeTx(tx *sql.Tx, licenseID, email, code string, now time.Time) error {
 	enabled, secret, recovery, source, err := getMFAConfigTx(tx, licenseID, email)
@@ -208,6 +255,13 @@ func consumeMFACodeTx(tx *sql.Tx, licenseID, email, code string, now time.Time) 
 	if source == "license" {
 		table, field, value = "licences", "license_id", licenseID
 	}
+	locked, lockErr := mfaLockedTx(tx, table, field, value, now)
+	if lockErr != nil {
+		return lockErr
+	}
+	if locked {
+		return errors.New("trop de tentatives 2FA échouées ; compte temporairement verrouillé, réessayez dans 15 minutes")
+	}
 	if len(code) == 6 && ValidateTOTPCode(secret, code, now) {
 		if _, err = tx.Exec(`DELETE FROM used_totp_codes WHERE expires_at <= ?`, now.Format(time.RFC3339)); err != nil {
 			return err
@@ -224,10 +278,12 @@ func consumeMFACodeTx(tx *sql.Tx, licenseID, email, code string, now time.Time) 
 		if n != 1 {
 			return errors.New("code déjà utilisé ; attendez le prochain code ou utilisez un code de secours")
 		}
+		_ = resetMFAFailuresTx(tx, table, field, value)
 		return nil
 	}
 	valid, updated, err := ValidateAndConsumeRecoveryCode(recovery, code)
 	if err != nil || !valid {
+		_ = recordMFAFailureTx(tx, table, field, value, now)
 		return errors.New("code d'authentification ou code de secours incorrect")
 	}
 	// Ciphertext is randomized: re-read the stored blob for compare-and-swap
@@ -256,6 +312,7 @@ func consumeMFACodeTx(tx *sql.Tx, licenseID, email, code string, now time.Time) 
 	if n != 1 {
 		return errors.New("code de secours déjà utilisé")
 	}
+	_ = resetMFAFailuresTx(tx, table, field, value)
 	return nil
 }
 
@@ -315,7 +372,7 @@ func verifyChallengeTx(tx *sql.Tx, table, token, code string, now time.Time) (em
 	if table == "customer_2fa_challenges" {
 		err = tx.QueryRow(`SELECT email,customer_id,expires_at,attempts,email_code_hash,email_code_expires_at,email_code_allowed FROM customer_2fa_challenges WHERE challenge_token=?`, hashSessionToken(token)).Scan(&email, &customerID, &expiresRaw, &attempts, &emailCodeHash, &emailCodeExpiresRaw, &emailCodeAllowed)
 	} else {
-		err = tx.QueryRow(`SELECT email,license_id,expires_at,attempts,email_code_hash,email_code_expires_at FROM technician_2fa_challenges WHERE challenge_token=?`, hashSessionToken(token)).Scan(&email, &licenseID, &expiresRaw, &attempts, &emailCodeHash, &emailCodeExpiresRaw)
+		err = tx.QueryRow(`SELECT email,license_id,expires_at,attempts,email_code_hash,email_code_expires_at,COALESCE(email_code_allowed, 1) FROM technician_2fa_challenges WHERE challenge_token=?`, hashSessionToken(token)).Scan(&email, &licenseID, &expiresRaw, &attempts, &emailCodeHash, &emailCodeExpiresRaw, &emailCodeAllowed)
 	}
 	if err != nil {
 		return "", "", 0, errors.New("session de vérification invalide ou expirée")
@@ -336,6 +393,24 @@ func verifyChallengeTx(tx *sql.Tx, table, token, code string, now time.Time) (em
 	codeMatches := false
 	if emailCodeAllowed == 1 && emailCodeHash.Valid && emailCodeHash.String != "" && emailCodeHash.String == hashSessionToken(code) {
 		if codeExp, parseErr := ParseSQLiteTime(emailCodeExpiresRaw.String); parseErr == nil && codeExp.After(now) {
+			enabled, _, _, source, cfgErr := getMFAConfigTx(tx, licenseID, email)
+			if cfgErr == nil && enabled {
+				mfaTable, mfaField, mfaValue := "customer_accounts", "email", email
+				if source == "license" {
+					mfaTable, mfaField, mfaValue = "licences", "license_id", licenseID
+				}
+				locked, lockErr := mfaLockedTx(tx, mfaTable, mfaField, mfaValue, now)
+				if lockErr != nil {
+					return "", "", 0, lockErr
+				}
+				if locked {
+					if commitErr := tx.Commit(); commitErr != nil {
+						return "", "", 0, commitErr
+					}
+					return "", "", 0, errors.New("trop de tentatives 2FA échouées ; compte temporairement verrouillé, réessayez dans 15 minutes")
+				}
+				_ = resetMFAFailuresTx(tx, mfaTable, mfaField, mfaValue)
+			}
 			codeMatches = true
 		}
 	}
