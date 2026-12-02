@@ -1,6 +1,6 @@
 # Durcissement du serveur Oracle - plan du 2026-11-17
 
-Statut : **partiellement appliqué le 18 novembre 2026** (voir §0) ; `nginx` et `certbot-delete-duckdns` restent à faire. Tous les relevés ci-dessous ont été faits en lecture seule sur `79.72.27.213`. Le script `scripts/hardening-oracle-20261117.sh` doit être copié sur le serveur et lancé en root, une sous-commande à la fois, après validation de l'exploitant.
+Statut : **appliqué et vérifié (18 et 27 novembre 2026)** (voir §0 et §0 bis). Tous les relevés initiaux ci-dessous ont été faits en lecture seule sur `79.72.27.213`. Le script `scripts/hardening-oracle-20261117.sh` a été exécuté sur le serveur en root, étape par étape, après validation de l'exploitant.
 
 ## 0. Application du 18 novembre 2026 (01:21-01:45 UTC)
 
@@ -28,6 +28,23 @@ Non fait : `nginx` (l'autre session éditait nginx), suppression du certificat d
 **Cause non établie.** Pistes restantes : (1) capturer une poignée de main en échec (`tcpdump` est installé ; capture en boucle sur `lo` port 8443, puis rapprochement avec l'heure d'une erreur) ; (2) essayer `proxy_ssl_session_reuse off` sur le vhost de production et mesurer le taux pendant 24 h ; (3) palliatif : `proxy_ssl_verify off` sur cette liaison loopback (le trafic ne quitte pas la machine). Toute modification du vhost de production est à décider par l'exploitant.
 
 **Essai en cours (autorisé par l'exploitant) : `proxy_ssl_session_reuse off`.** Appliqué le 18 novembre à 01:58 UTC dans les deux blocs `proxy_pass` de `/etc/nginx/sites-available/relaisdesk-api` (`nginx -t` OK, rechargement OK, santé 200). Sauvegarde de l'état précédent : `/root/hardening-20261117-20261118-012152/relaisdesk-api.avant-session-reuse` (SHA-256 d'origine `bcda9293…ce22`). Base de mesure : 11 réponses 502 dans l'`access.log` courant au moment du changement (journal du 18 novembre démarré à 00:00 UTC) ; taux antérieur ~50 à 100 par jour. À relire après 24 h : `sudo awk '$4 >= "[18/Nov/2026:02" && $9==502' /var/log/nginx/access.log | wc -l` ; si le taux reste identique, remettre l'ancien fichier (`sudo cp -a <sauvegarde> /etc/nginx/sites-available/relaisdesk-api && sudo nginx -t && sudo systemctl reload nginx`) et passer à la capture `tcpdump`.
+
+**Résultat de l'essai `proxy_ssl_session_reuse off` (relevé du 27 novembre 2026) : concluant (0 erreur 502 sur 9 jours).** Entre le 13 et le 17 novembre, `access.log` comptait 64 à 91 réponses 502/jour (12 à 38/jour hors `/api/heartbeat` et `/api/sysinfo`). Le 18 novembre (avant 01:58 UTC) : 11 total, 4 hors anciennes routes. Du 19 au 27 novembre inclus : **0 erreur 502** (et 0 erreur `upstream` dans `error.log*`). La directive `proxy_ssl_session_reuse off` est donc pérennisée sur le vhost principal, ajoutée au vhost historique et reportée dans `scripts/nginx-api-relaisdesk.conf.example`.
+
+## 0 bis. Complément appliqué le 27 novembre 2026
+
+Autorisé par l'exploitant (sauvegarde préalable : `/root/hardening-20261117-20261127-181838/`, incluant `api.env` et `wg0.conf`).
+
+| Étape | Résultat |
+|---|---|
+| `nginx` | `ssl_protocols TLSv1.2 TLSv1.3` et `server_tokens off` activés globalement ; vhost `api.informatiqueadomicile03.fr` aligné (TLS 1.2/1.3, `proxy_ssl_verify on`, `proxy_ssl_session_reuse off`, `X-Forwarded-For $remote_addr`, `CF-Connecting-IP ""`, journal dédié `/var/log/nginx/api-legacy.access.log`). Santé 200 sur les deux domaines, TLS 1.1 refusé, en-tête `server: nginx` sans version. |
+| `certbot-delete-duckdns` | Aucune référence trouvée ; certificat manuel inutilisé `relaisdesk.duckdns.org` supprimé via snap certbot. |
+| `CORS_ORIGINS` | `https://localhost:3000` et `https://relaist.cluster129.hosting.ovh.net` retirés de `/etc/relaisdesk/api.env` (conservé : `https://informatiqueadomicile03.fr` le temps de mesurer le trafic historique). |
+| `journald` | Drop-in `/etc/systemd/journald.conf.d/90-size-limit.conf` (`SystemMaxUse=200M`, `SystemKeepFree=2G`) + vacuum : `/var/log/journal` ramené de 4,1 Go à 169 Mo. |
+| `iptables` NAT | Doublons `POSTROUTING -o ens3 -j MASQUERADE` ramenés de 4 à 1 en live et dans `/etc/iptables/rules.v4` (validé `iptables-restore --test`). |
+| `rpcbind` | Désactivé et arrêté (aucun montage NFS). |
+| Nettoyage disque | 31 anciens dossiers `/opt/relaisdesk/deployments/*` supprimés (6 plus récents conservés, 6,1 Go → 1,2 Go), 6 anciennes images Docker retirées (conservation de `followup-20261029-amd64` actif + `followup-20261023-amd64`), vieux `.bak` de septembre retirés dans `/opt/relaisdesk/api` et `/data/relaisdesk`. Disque `/` ramené de 24 Go à 15 Go utilisés (8 %). |
+| `upgrade` + reboot | 6 paquets Docker mis à jour (`docker-ce` 29.10.0 → 29.10.1), puis redémarrage du VPS pour activer le noyau `6.8.0-1068-oracle`. |
 
 ## 1. Constat (relevés du 2026-11-17)
 

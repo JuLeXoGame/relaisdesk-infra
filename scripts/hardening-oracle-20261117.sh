@@ -137,6 +137,7 @@ server {
 
         proxy_ssl_server_name on;
         proxy_ssl_name api.relaisdesk.fr;
+        proxy_ssl_session_reuse off;
         proxy_ssl_verify on;
         proxy_ssl_verify_depth 3;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
@@ -161,6 +162,7 @@ server {
         # Le certificat de l'amont est emis pour api.relaisdesk.fr.
         proxy_ssl_server_name on;
         proxy_ssl_name api.relaisdesk.fr;
+        proxy_ssl_session_reuse off;
         proxy_ssl_verify on;
         proxy_ssl_verify_depth 3;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
