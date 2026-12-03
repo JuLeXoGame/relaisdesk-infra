@@ -47,7 +47,7 @@ jobs:
         run: |
           git init rustdesk
           git -C rustdesk remote add origin https://github.com/JuLeXoGame/relaisdesk.git
-          git -C rustdesk fetch --depth 1 origin 08b639bbba46ca8dee45be999929b987f1cea371
+          git -C rustdesk fetch --depth 1 origin c15831451d4834159b868bcb0a6cb03cef5d8c1e
           git -C rustdesk checkout --detach FETCH_HEAD
           git -C rustdesk submodule update --init --recursive --depth 1
 
