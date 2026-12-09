@@ -411,7 +411,7 @@ func DisableCustomerTOTP(db *sql.DB, email, password string, mfaCode ...string) 
 		_ = tx.Commit()
 		return err
 	}
-	if _, err = tx.Exec("UPDATE customer_accounts SET totp_enabled=0,totp_secret=NULL,totp_recovery_codes=NULL,totp_confirmed_at=NULL WHERE email=? COLLATE NOCASE", email); err != nil {
+	if _, err = tx.Exec("UPDATE customer_accounts SET totp_enabled=0,totp_secret=NULL,totp_recovery_codes=NULL,totp_confirmed_at=NULL,google_trusted_device=0 WHERE email=? COLLATE NOCASE", email); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM totp_enrollments WHERE email=? COLLATE NOCASE", email); err != nil {

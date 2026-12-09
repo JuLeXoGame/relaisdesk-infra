@@ -188,7 +188,7 @@ window.handleGoogleLoginResponse = async function(googleResponse) {
   try {
     const response = await api('/api/v1/customer/login/google', {
       method: 'POST',
-      body: JSON.stringify({ credential: googleResponse.credential })
+      body: JSON.stringify({ credential: googleResponse.credential, device_token: localStorage.getItem('rd_device_token') || '' })
     });
     const data = await response.json();
     if (data.requires_2fa) {
@@ -563,6 +563,10 @@ async function fetch2FAStatus() {
         recoveryInfo.textContent = `Codes de secours restants : ${count}`;
       }
     }
+    const googleBlock = byId('googleTrustedDeviceBlock');
+    const googleToggle = byId('googleTrustedDeviceToggle');
+    if (googleBlock) googleBlock.style.display = enabled ? 'block' : 'none';
+    if (googleToggle) googleToggle.checked = enabled && Boolean(data.google_trusted_device);
   } catch (err) {
     console.warn('Erreur statut 2FA:', err);
   }
@@ -2415,6 +2419,28 @@ async function downloadProtected(path, filename) {
 const downloadInvoice = (number) => downloadProtected(`/api/v1/customer/invoices/${encodeURIComponent(number)}/download`, `${number}.pdf`);
 const downloadInvoiceCII = (number) => downloadProtected(`/api/v1/customer/invoices/${encodeURIComponent(number)}/cii`, `${number}.xml`);
 
+async function updateGoogleTrustedDevice() {
+  const toggle = byId('googleTrustedDeviceToggle');
+  const enabled = toggle.checked;
+  let code = '';
+  if (enabled) {
+    code = (window.prompt('Pour activer cette option, saisissez un code de votre application d’authentification ou un code de secours :') || '').trim();
+    if (!code) { toggle.checked = false; return; }
+  }
+  toggle.disabled = true;
+  try {
+    await api('/api/v1/customer/2fa/google-trusted-device', { method: 'POST', body: JSON.stringify({ enabled, code }) });
+    setMessage(byId('appMessage'), enabled
+      ? 'Option activée : avec Google, vos appareils de confiance ne demanderont plus de code.'
+      : 'Option désactivée : le code sera demandé à chaque connexion avec Google.');
+  } catch (error) {
+    toggle.checked = !enabled;
+    setMessage(byId('appMessage'), error.message, true);
+  } finally {
+    toggle.disabled = false;
+  }
+}
+
 async function updateReminders() {
   const enabled = byId('remindersToggle').checked;
   try { await api('/api/v1/customer/preferences', { method: 'PUT', body: JSON.stringify({ renewal_reminders_enabled: enabled }) }); state.data.renewal_reminders_enabled = enabled; setMessage(byId('appMessage'), 'Préférence enregistrée.'); }
@@ -2552,6 +2578,7 @@ byId('closeCompleteInterventionDialog').addEventListener('click', () => byId('co
 byId('exportButton').addEventListener('click', () => downloadProtected('/api/v1/customer/interventions/export', 'interventions-relaisdesk.csv'));
 if (byId('refreshInterventionsButton')) byId('refreshInterventionsButton').addEventListener('click', fetchInterventions);
 byId('remindersToggle').addEventListener('change', updateReminders);
+if (byId('googleTrustedDeviceToggle')) byId('googleTrustedDeviceToggle').addEventListener('change', updateGoogleTrustedDevice);
 document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', () => switchPanel(item.dataset.panel)));
 
 // Codes generator & action listeners

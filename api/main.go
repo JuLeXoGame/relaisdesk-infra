@@ -398,6 +398,7 @@ func main() {
 	mux.Handle("/api/v1/customer/2fa/enable", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FAEnableHandler(db))))))
 	mux.Handle("/api/v1/customer/2fa/disable", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FADisableHandler(db))))))
 	mux.Handle("/api/v1/customer/2fa/status", customerAuth(http.HandlerFunc(method(http.MethodGet, handlers.Customer2FAStatusHandler(db)))))
+	mux.Handle("/api/v1/customer/2fa/google-trusted-device", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FAGoogleTrustedDeviceHandler(db))))))
 	mux.Handle("/api/v1/customer/2fa/recovery-codes", customerAuth(middleware.StrictAuthLimiter(5, time.Minute, db)(http.HandlerFunc(method(http.MethodPost, handlers.Customer2FARecoveryCodesHandler(db))))))
 
 	// Technician Routes

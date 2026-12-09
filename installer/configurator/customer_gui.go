@@ -683,6 +683,61 @@ func open2FAEnableDialog(panelID int, relaunch func(int)) {
 	}()
 }
 
+// newGoogleTrustedDeviceCheck builds the account option that lets a Google
+// sign-in from a trusted device skip the 2FA code. Turning it on asks for a
+// code; a failure or cancel puts the box back.
+func newGoogleTrustedDeviceCheck(initial bool, panelID int, relaunch func(int)) *widget.Check {
+	check := widget.NewCheck(T("twofa_google_trusted_label"), nil)
+	check.SetChecked(initial)
+	reverting := false
+	revert := func(value bool) {
+		reverting = true
+		check.SetChecked(value)
+		reverting = false
+	}
+	apply := func(enabled bool, code string) {
+		check.Disable()
+		go func() {
+			err := setCustomerGoogleTrustedDevice(getCustomerSessionToken(), enabled, code)
+			fyne.Do(func() {
+				check.Enable()
+				if err == nil {
+					return
+				}
+				if isCustomerSessionExpired(err) {
+					clearCustomerSession()
+					relaunch(panelID)
+					return
+				}
+				revert(!enabled)
+				dialog.ShowError(err, mainWindow)
+			})
+		}()
+	}
+	check.OnChanged = func(enabled bool) {
+		if reverting {
+			return
+		}
+		if !enabled {
+			apply(false, "")
+			return
+		}
+		codeEntry := widget.NewEntry()
+		codeEntry.SetPlaceHolder(T("totp_code_placeholder"))
+		prompt := widget.NewLabel(T("twofa_google_trusted_code"))
+		prompt.Wrapping = fyne.TextWrapWord
+		dialog.ShowCustomConfirm(T("settings_2fa_title"), T("dialog_confirm_btn"), T("dialog_cancel_btn"), container.NewVBox(prompt, codeEntry), func(ok bool) {
+			code := strings.TrimSpace(codeEntry.Text)
+			if !ok || code == "" {
+				revert(false)
+				return
+			}
+			apply(true, code)
+		}, mainWindow)
+	}
+	return check
+}
+
 func open2FADisableDialog(panelID int, relaunch func(int)) {
 	passwordEntry := widget.NewPasswordEntry()
 	passwordEntry.SetPlaceHolder(T("password_placeholder"))
@@ -832,7 +887,10 @@ func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 					disableBtn := widget.NewButton(T("twofa_disable_btn"), func() {
 						open2FADisableDialog(panelID, relaunch)
 					})
-					objects = []fyne.CanvasObject{stateLabel, disableBtn}
+					googleCheck := newGoogleTrustedDeviceCheck(status.GoogleTrustedDevice, panelID, relaunch)
+					googleNote := widget.NewLabel(T("twofa_google_trusted_note"))
+					googleNote.Wrapping = fyne.TextWrapWord
+					objects = []fyne.CanvasObject{stateLabel, disableBtn, googleCheck, googleNote}
 				} else {
 					enableBtn := widget.NewButton(T("twofa_enable_btn"), func() {
 						open2FAEnableDialog(panelID, relaunch)
