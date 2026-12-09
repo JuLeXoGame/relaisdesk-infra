@@ -1347,6 +1347,18 @@ var messages = map[string]map[Lang]string{
 		LangFR: "Désactiver la 2FA",
 		LangEN: "Disable 2FA",
 	},
+	"twofa_google_trusted_label": {
+		LangFR: "Avec Google, ne pas redemander le code sur mes appareils de confiance",
+		LangEN: "With Google, don't ask for the code again on my trusted devices",
+	},
+	"twofa_google_trusted_note": {
+		LangFR: "Un appareil devient de confiance lorsque vous cochez « Faire confiance à cet appareil » en saisissant votre code. Désactivé par défaut ; indisponible pour les comptes administrateur.",
+		LangEN: "A device becomes trusted when you tick \"Trust this device\" while entering your code. Off by default; unavailable for administrator accounts.",
+	},
+	"twofa_google_trusted_code": {
+		LangFR: "Pour activer cette option, saisissez un code de votre application d'authentification ou un code de secours :",
+		LangEN: "To turn this on, enter a code from your authenticator app or a recovery code:",
+	},
 	"twofa_disable_sub": {
 		LangFR: "Confirmez avec votre mot de passe et un code :",
 		LangEN: "Confirm with your password and a code:",

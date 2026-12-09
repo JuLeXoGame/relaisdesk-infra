@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -272,11 +273,50 @@ func Customer2FAStatusHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		googleTrusted, err := dbpkg.CustomerGoogleTrustedDeviceEnabled(db, identity.Email)
+		if err != nil {
+			writeJSONError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":                  enabled,
 			"confirmed_at":             confirmedAt,
 			"remaining_recovery_codes": remaining,
+			"google_trusted_device":    enabled && googleTrusted,
 		})
+	}
+}
+
+type customer2FAGoogleTrustedDeviceRequest struct {
+	Enabled bool   `json:"enabled"`
+	Code    string `json:"code"`
+}
+
+// Customer2FAGoogleTrustedDeviceHandler lets an account skip the 2FA code when
+// it signs in with Google from one of its trusted devices. Turning it on needs
+// a valid authenticator or recovery code; turning it off needs nothing.
+func Customer2FAGoogleTrustedDeviceHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		identity, ok := customerIdentity(r)
+		if !ok {
+			writeJSONError(w, "Session client invalide", http.StatusUnauthorized)
+			return
+		}
+		var req customer2FAGoogleTrustedDeviceRequest
+		if err := decodeSingleJSON(r, &req); err != nil {
+			writeJSONError(w, "Requête invalide", http.StatusBadRequest)
+			return
+		}
+		if err := dbpkg.SetCustomerGoogleTrustedDevice(db, identity.Email, req.Enabled, req.Code); err != nil {
+			status := http.StatusUnauthorized
+			if errors.Is(err, dbpkg.ErrGoogleTrustedDeviceAdmin) {
+				status = http.StatusForbidden
+			}
+			writeJSONError(w, err.Error(), status)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "google_trusted_device": req.Enabled})
 	}
 }
 

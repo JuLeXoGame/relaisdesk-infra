@@ -443,8 +443,23 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 	res := &TechnicianAuthResult{LicenseID: lic.LicenseID, Email: email, ExpiresAt: lic.ExpiresAt}
 
 	if enabled && strings.TrimSpace(optionalCode) == "" {
-		// Mirror AuthenticateCustomerGoogle: Google authenticates only the first
-		// factor, so trusted-device bypass and email-OTP (same mailbox) are disabled.
+		// Google authenticates only the first factor: a trusted device skips the
+		// code only if the account opted in (see google_trusted_device.go). The
+		// email code (same mailbox) stays disabled.
+		trusted, e := googleTrustedDeviceBypassTx(tx, email, firstDeviceToken(deviceToken), now)
+		if e != nil {
+			return nil, nil, e
+		}
+		if trusted {
+			res.SessionToken, err = createMemberTechnicianSessionTx(tx, lic.LicenseID, memberID, now)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err = tx.Commit(); err != nil {
+				return nil, nil, err
+			}
+			return res, lic, nil
+		}
 		token, e := generateSecureToken()
 		if e != nil {
 			return nil, nil, e

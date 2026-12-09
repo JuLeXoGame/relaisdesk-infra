@@ -214,7 +214,8 @@ func CustomerLoginWithPasswordHandler(db *sql.DB) http.HandlerFunc {
 }
 
 type customerGoogleLoginRequest struct {
-	Credential string `json:"credential"`
+	Credential  string `json:"credential"`
+	DeviceToken string `json:"device_token,omitempty"`
 }
 
 type googleTokenInfo struct {
@@ -322,7 +323,7 @@ func CustomerGoogleLoginHandler(db *sql.DB, expectedClientID string) http.Handle
 			return
 		}
 
-		result, err := dbpkg.AuthenticateCustomerGoogle(db, info.Email)
+		result, err := dbpkg.AuthenticateCustomerGoogle(db, info.Email, strings.TrimSpace(request.DeviceToken))
 		if err != nil {
 			log.Printf("[Customer Google Login] aucun compte client éligible pour %s: %v", info.Email, err)
 			writeJSON(w, http.StatusNotFound, map[string]any{

@@ -367,6 +367,18 @@ type customer2FAStatus struct {
 	Enabled                bool   `json:"enabled"`
 	ConfirmedAt            string `json:"confirmed_at"`
 	RemainingRecoveryCodes int    `json:"remaining_recovery_codes"`
+	GoogleTrustedDevice    bool   `json:"google_trusted_device"`
+}
+
+// setCustomerGoogleTrustedDevice turns on (code required) or off the account
+// option that lets a Google sign-in from a trusted device skip the 2FA code.
+func setCustomerGoogleTrustedDevice(token string, enabled bool, code string) error {
+	var res struct {
+		Success bool `json:"success"`
+	}
+	return doTechnicianReq(http.MethodPost, "/api/v1/customer/2fa/google-trusted-device", token, map[string]any{
+		"enabled": enabled, "code": strings.TrimSpace(code),
+	}, &res)
 }
 
 func getCustomer2FAStatus(token string) (*customer2FAStatus, error) {

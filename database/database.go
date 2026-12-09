@@ -168,6 +168,7 @@ func applyMigrations(db *sql.DB) error {
 		{"customer_accounts", "password_locked_until", "DATETIME"},
 		{"customer_accounts", "failed_mfa_attempts", "INTEGER NOT NULL DEFAULT 0"},
 		{"customer_accounts", "mfa_locked_until", "DATETIME"},
+		{"customer_accounts", "google_trusted_device", "INTEGER NOT NULL DEFAULT 0"},
 		{"licences", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"},
 		{"licences", "totp_secret", "TEXT"},
 		{"licences", "totp_recovery_codes", "TEXT"},

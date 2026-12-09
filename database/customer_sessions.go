@@ -455,8 +455,10 @@ func CreateCustomerGoogleSession(db *sql.DB, email string) (sessionToken, custom
 }
 
 // AuthenticateCustomerGoogle consumes an already verified Google identity. Google
-// authenticates the first factor only; local MFA is still required when enabled.
-func AuthenticateCustomerGoogle(db *sql.DB, email string) (*CustomerPasswordAuthResult, error) {
+// authenticates the first factor only; local MFA is still required when enabled,
+// unless the account opted in to trust its devices for Google sign-in and a live
+// trusted device token is presented (see google_trusted_device.go).
+func AuthenticateCustomerGoogle(db *sql.DB, email string, deviceToken ...string) (*CustomerPasswordAuthResult, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
 		return nil, errors.New("adresse e-mail requise")
@@ -486,7 +488,13 @@ func AuthenticateCustomerGoogle(db *sql.DB, email string) (*CustomerPasswordAuth
 	if err != nil {
 		return nil, err
 	}
+	trusted := false
 	if enabled {
+		if trusted, err = googleTrustedDeviceBypassTx(tx, email, firstDeviceToken(deviceToken), now); err != nil {
+			return nil, err
+		}
+	}
+	if enabled && !trusted {
 		token, err := generateSecureToken()
 		if err != nil {
 			return nil, err

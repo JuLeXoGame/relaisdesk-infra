@@ -548,6 +548,10 @@
             <button id="btnDisable2FA" class="button subtle" type="button" style="display: none; color: #ef4444;" data-i18n="btn_disable_2fa">Désactiver la 2FA</button>
           </div>
           <div id="totpRecoveryRemaining" style="margin-top: 8px; font-size: 0.85rem; color: var(--muted); display: none;"></div>
+          <div id="googleTrustedDeviceBlock" style="margin-top: 1rem; display: none;">
+            <label class="toggle"><input id="googleTrustedDeviceToggle" type="checkbox"><span>Avec Google, ne pas redemander le code sur mes appareils de confiance</span></label>
+            <p class="muted">Un appareil devient « de confiance » lorsque vous cochez « Faire confiance à cet appareil » en saisissant votre code. Si cette option est active, une connexion avec Google depuis cet appareil n'exige plus de code pendant 30 jours. Désactivée par défaut ; un code de votre application d'authentification est demandé pour l'activer. Indisponible pour les comptes administrateur.</p>
+          </div>
         </div>
 
         <div class="card settings-card" id="settingsAssuranceRGPDCard">
