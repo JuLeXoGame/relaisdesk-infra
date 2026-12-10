@@ -243,7 +243,7 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 	}
 	stepEnable := servicesStep("3", T("services_step_enable"), enabled, enableStatus, toggleBtn)
 
-	setupCard := createCardBox(container.NewVBox(
+	setupCard := createSectionBox(container.NewVBox(
 		servicesTitle(T("services_setup_title")),
 		stepTerms, stepStripe, stepEnable,
 	), customerCardBorder, customerCardFill)
@@ -294,7 +294,7 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 	if len(rateCards) > 0 {
 		ratesList = container.NewGridWrap(fyne.NewSize(servicesRateCardWidth, servicesRateCardHeight), rateCards...)
 	}
-	ratesCard := createCardBox(container.NewVBox(
+	ratesCard := createSectionBox(container.NewVBox(
 		container.NewBorder(nil, nil, servicesTitle(T("services_rates_title")), addRateBtn),
 		widget.NewSeparator(),
 		ratesList,
@@ -358,7 +358,7 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 		)
 		workList.Add(container.NewBorder(nil, nil, nil, right, left))
 	}
-	workCard := createCardBox(container.NewVBox(
+	workCard := createSectionBox(container.NewVBox(
 		servicesTitle(T("services_work_title")),
 		widget.NewSeparator(),
 		workList,

@@ -88,18 +88,96 @@ func (t *relaisDeskTheme) Size(s fyne.ThemeSizeName) float32 {
 	return theme.DefaultTheme().Size(s)
 }
 
-// createCardBox wraps canvas content into a rounded card container with dark blue bg & light blue stroke
+// Hiérarchie visuelle des cadres : une section (cadre qui en contient
+// d'autres, ou section principale d'un onglet) a un contour épais et clair ;
+// les cartes qu'elle contient gardent un contour fin et un fond un peu plus
+// clair, pour qu'on distingue nettement le contenant du contenu.
+const (
+	cardCornerRadius    = 7
+	sectionCornerRadius = 8 // distinct des badges (9) et des cartes (7)
+	sectionStrokeWidth  = 2.5
+)
+
+var (
+	sectionCardStroke = color.NRGBA{R: 96, G: 165, B: 250, A: 255}
+	sectionCardFill   = color.NRGBA{R: 11, G: 17, B: 30, A: 255}
+)
+
+// createCardBox wraps canvas content into a rounded card container with dark blue bg & light blue stroke.
+// A card that contains other cards is drawn as a section (see createSectionBox).
 func createCardBox(content fyne.CanvasObject, strokeColor color.Color, fillColor ...color.Color) fyne.CanvasObject {
+	if inner := cardRectsIn(content); len(inner) > 0 {
+		return newSectionCard(content, inner)
+	}
 	fill := color.Color(color.NRGBA{R: 16, G: 24, B: 42, A: 255})
 	if len(fillColor) > 0 && fillColor[0] != nil {
 		fill = fillColor[0]
 	}
 	rect := canvas.NewRectangle(fill)
-	rect.CornerRadius = 7
+	rect.CornerRadius = cardCornerRadius
 	rect.StrokeWidth = 1
 	rect.StrokeColor = strokeColor
 
 	return container.NewStack(rect, container.NewPadded(content))
+}
+
+// createSectionBox draws a top-level section of a tab: thick bright outline.
+// The colour arguments are accepted for call-site symmetry and ignored.
+func createSectionBox(content fyne.CanvasObject, _ ...color.Color) fyne.CanvasObject {
+	return newSectionCard(content, cardRectsIn(content))
+}
+
+func newSectionCard(content fyne.CanvasObject, inner []*canvas.Rectangle) fyne.CanvasObject {
+	for _, r := range inner {
+		r.StrokeWidth = 1
+		r.FillColor = nestedCardFill(r.FillColor)
+	}
+	rect := canvas.NewRectangle(sectionCardFill)
+	rect.CornerRadius = sectionCornerRadius
+	rect.StrokeWidth = sectionStrokeWidth
+	rect.StrokeColor = sectionCardStroke
+	section := container.NewStack(rect, container.New(layout.NewCustomPaddedLayout(10, 10, 10, 10), content))
+	// Petit espace autour de chaque section : elles ne se touchent pas et le
+	// contour épais n'est pas rogné par le bord d'une zone de défilement.
+	return container.New(layout.NewCustomPaddedLayout(2, 8, 3, 3), section)
+}
+
+// nestedCardFill éclaircit le fond d'une carte placée dans une section.
+// Idempotent : une carte déjà éclaircie (bleu >= 50) n'est pas retouchée.
+func nestedCardFill(c color.Color) color.Color {
+	n, ok := c.(color.NRGBA)
+	if !ok || n.B >= 50 {
+		return c
+	}
+	add := func(v, d uint8) uint8 {
+		if int(v)+int(d) > 255 {
+			return 255
+		}
+		return v + d
+	}
+	return color.NRGBA{R: add(n.R, 8), G: add(n.G, 11), B: add(n.B, 17), A: n.A}
+}
+
+// cardRectsIn trouve le fond des cartes (createCardBox) contenues dans o.
+func cardRectsIn(o fyne.CanvasObject) []*canvas.Rectangle {
+	var out []*canvas.Rectangle
+	var walk func(fyne.CanvasObject)
+	walk = func(o fyne.CanvasObject) {
+		switch v := o.(type) {
+		case *fyne.Container:
+			for _, child := range v.Objects {
+				if r, ok := child.(*canvas.Rectangle); ok && r.StrokeWidth > 0 && (r.CornerRadius == cardCornerRadius || r.CornerRadius == sectionCornerRadius) {
+					out = append(out, r)
+					continue
+				}
+				walk(child)
+			}
+		case *container.Scroll:
+			walk(v.Content)
+		}
+	}
+	walk(o)
+	return out
 }
 
 const (
@@ -820,7 +898,7 @@ func showDashboardScreenInner(email, expiresAt string, silent bool, targetTab ..
 					}
 				}()
 			})
-			genCard := createCardBox(
+			genCard := createSectionBox(
 				container.NewVBox(
 					widget.NewLabelWithStyle("⚡ "+T("gen_card_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 					clientEmailLabel,
@@ -1572,7 +1650,7 @@ func showDashboardScreenInner(email, expiresAt string, silent bool, targetTab ..
 				folderActions,
 			)
 
-			folderBarCard := createCardBox(
+			folderBarCard := createSectionBox(
 				container.NewVBox(
 					searchEntry,
 					folderBar,

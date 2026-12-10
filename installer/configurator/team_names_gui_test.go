@@ -50,7 +50,7 @@ func TestTeamNamesRender(t *testing.T) {
 		obj  fyne.CanvasObject
 		size fyne.Size
 	}{
-		"team-rows":   {rows, fyne.NewSize(1100, 330)},
+		"team-rows":   {createSectionBox(container.NewVBox(servicesTitle("Membres"), rows)), fyne.NewSize(1100, 400)},
 		"team-invite": {invite, fyne.NewSize(700, 520)},
 		"team-edit":   {container.NewPadded(d.content), fyne.NewSize(520, 470)},
 	}

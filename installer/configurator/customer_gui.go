@@ -515,7 +515,7 @@ func performGoogleOAuthFlowCustomer(ctx context.Context) (*customerLoginResult, 
 // licences, abonnements.
 func overviewPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 	return asyncCustomerPanel(panelID, relaunch, func(dash *customerDashboard) fyne.CanvasObject {
-		accountCard := createCardBox(container.NewVBox(
+		accountCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("overview_account_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			widget.NewLabel(TF("overview_account_line", dash.CustomerID, dash.Email)),
 		), customerCardBorder, customerCardFill)
@@ -545,7 +545,7 @@ func overviewPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				widget.NewLabel(TF("license_expiry_line", formatCustomerDateRFC3339(l.ExpiresAt), l.MaxConnections)),
 			), customerCardBorder, customerCardFill))
 		}
-		licensesCard := createCardBox(container.NewVBox(
+		licensesCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("licenses_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			licenseRows,
 		), customerCardBorder, customerCardFill)
@@ -599,7 +599,7 @@ func overviewPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 			}
 			subsBox.Add(createCardBox(row, customerCardBorder, customerCardFill))
 		}
-		subsCard := createCardBox(container.NewVBox(
+		subsCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("subscriptions_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			subsBox,
 		), customerCardBorder, customerCardFill)
@@ -802,7 +802,7 @@ func licenseStatusLabel(status string) string {
 // état 2FA, déconnexion du compte client.
 func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 	return asyncCustomerPanel(panelID, relaunch, func(dash *customerDashboard) fyne.CanvasObject {
-		accountCard := createCardBox(container.NewVBox(
+		accountCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("settings_account_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			widget.NewLabel(TF("overview_account_line", dash.CustomerID, dash.Email)),
 		), customerCardBorder, customerCardFill)
@@ -820,7 +820,7 @@ func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				})
 			}()
 		}
-		prefsCard := createCardBox(container.NewVBox(
+		prefsCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("settings_prefs_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			remindersCheck,
 		), customerCardBorder, customerCardFill)
@@ -860,7 +860,7 @@ func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 			}()
 		})
 		pwdBtn.Importance = widget.HighImportance
-		pwdCard := createCardBox(container.NewVBox(
+		pwdCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("settings_password_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			oldEntry, newEntry, confirmEntry, pwdMsg, pwdBtn,
 		), customerCardBorder, customerCardFill)
@@ -902,7 +902,7 @@ func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				twofaBox.Refresh()
 			})
 		}()
-		twofaCard := createCardBox(container.NewVBox(
+		twofaCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("settings_2fa_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			twofaBox,
 		), customerCardBorder, customerCardFill)
@@ -915,7 +915,7 @@ func settingsPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 			clearCustomerSession()
 			relaunch(panelID)
 		})
-		sessionCard := createCardBox(container.NewVBox(
+		sessionCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("settings_session_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			logoutCustomerBtn,
 		), customerCardBorder, customerCardFill)

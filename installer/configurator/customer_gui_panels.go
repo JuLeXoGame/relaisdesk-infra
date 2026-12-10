@@ -234,7 +234,7 @@ func teamPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 		if len(team.Licenses) == 0 {
 			licBox.Add(widget.NewLabel(T("team_no_licenses")))
 		}
-		licCard := createCardBox(container.NewVBox(
+		licCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("team_licenses_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			licBox,
 		), customerCardBorder, customerCardFill)
@@ -428,14 +428,14 @@ func teamPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 		memberSplit := container.NewHSplit(memberTreePane, membersScroll)
 		memberSplit.Offset = 0.3
 
-		membersCard := createCardBox(container.NewVBox(
+		membersCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("team_members_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			memberSearchEntry,
 			memberBreadcrumbsScroll,
 			memberSplit,
 		), customerCardBorder, customerCardFill)
 
-		inviteCard := createCardBox(teamInviteForm(licOptions, licByLabel, folders, panelID, relaunch), customerCardBorder, customerCardFill)
+		inviteCard := createSectionBox(teamInviteForm(licOptions, licByLabel, folders, panelID, relaunch), customerCardBorder, customerCardFill)
 
 		joinedBox := container.NewVBox()
 		if len(team.Memberships) == 0 {
@@ -447,7 +447,7 @@ func teamPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				customerCardBorder, customerCardFill,
 			))
 		}
-		joinedCard := createCardBox(container.NewVBox(
+		joinedCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("team_joined_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			joinedBox,
 		), customerCardBorder, customerCardFill)
@@ -768,7 +768,7 @@ func billingPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				widget.NewLabel(TF("order_detail_line", order.Plan, order.Technicians, formatEUR(order.Price), order.PaymentMethod, formatCustomerDateRFC3339(order.CreatedAt))),
 			), customerCardBorder, customerCardFill))
 		}
-		ordersCard := createCardBox(container.NewVBox(
+		ordersCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("orders_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			ordersBox,
 		), customerCardBorder, customerCardFill)
@@ -813,7 +813,7 @@ func billingPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				container.NewHBox(pdfBtn, ciiBtn),
 			), customerCardBorder, customerCardFill))
 		}
-		invoicesCard := createCardBox(container.NewVBox(
+		invoicesCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("invoices_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			invoicesBox,
 		), customerCardBorder, customerCardFill)
@@ -850,7 +850,7 @@ func billingPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 				portalBtn,
 			), customerCardBorder, customerCardFill))
 		}
-		subsCard := createCardBox(container.NewVBox(
+		subsCard := createSectionBox(container.NewVBox(
 			widget.NewLabelWithStyle(T("subscriptions_title"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 			subsBox,
 		), customerCardBorder, customerCardFill)
