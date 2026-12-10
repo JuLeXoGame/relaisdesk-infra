@@ -19,6 +19,9 @@ type customerServiceRate struct {
 	Mode   string `json:"mode"`
 	Cents  int64  `json:"cents"`
 	Active bool   `json:"active"`
+	// "start" : forfait payé ou empreinte bancaire avant la prise en main ;
+	// "end" : lien de paiement après la prestation.
+	PayTiming string `json:"pay_timing"`
 }
 
 type customerServiceWork struct {
@@ -37,7 +40,15 @@ type customerServiceWork struct {
 	CreatedAt      int64  `json:"created_at"`
 	ConnectionOpen bool   `json:"connection_open"`
 	CheckoutURL    string `json:"checkout_url,omitempty"`
+	PayTiming      string `json:"pay_timing"`
+	CapMS          int64  `json:"cap_ms"`
+	HoldCents      int64  `json:"hold_cents"`
+	Authorized     bool   `json:"authorized"`
+	ConnectAllowed bool   `json:"connect_allowed"`
 }
+
+// held : tarif horaire garanti par une empreinte bancaire au début.
+func (w customerServiceWork) held() bool { return w.Mode == "hourly" && w.PayTiming == "start" }
 
 type customerServiceTerms struct {
 	Version string `json:"version"`
@@ -95,10 +106,10 @@ func startCustomerServiceOnboarding(token string) (string, error) {
 	return res.URL, nil
 }
 
-func createCustomerServiceRate(token, label, mode string, cents int64) (*customerServiceRate, error) {
+func createCustomerServiceRate(token, label, mode, payTiming string, cents int64) (*customerServiceRate, error) {
 	var res customerServiceRate
 	if err := doTechnicianReq(http.MethodPost, "/api/v1/customer/service-billing/rates", token, map[string]any{
-		"label": label, "mode": mode, "cents": cents,
+		"label": label, "mode": mode, "pay_timing": payTiming, "cents": cents,
 	}, &res); err != nil {
 		return nil, err
 	}

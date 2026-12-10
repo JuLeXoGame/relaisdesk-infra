@@ -197,7 +197,7 @@ func TestCustomerServicesFlow(t *testing.T) {
 	if err != nil || !strings.HasPrefix(onboardURL, "https://connect.stripe.com/") {
 		t.Fatal("onboarding", onboardURL, err)
 	}
-	rate, err := createCustomerServiceRate("sess-9", "Heure", "hourly", 6000)
+	rate, err := createCustomerServiceRate("sess-9", "Heure", "hourly", "start", 6000)
 	if err != nil || rate.ID != "RT-2" {
 		t.Fatal("tarif", rate, err)
 	}

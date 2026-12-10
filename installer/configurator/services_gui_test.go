@@ -20,11 +20,11 @@ import (
 func servicesFixtures() map[string]*customerServiceBilling {
 	terms := customerServiceTerms{Version: "2026-09-24-prestations-v2", URL: "https://relaisdesk.fr/cgv-prestations.html"}
 	rates := []customerServiceRate{
-		{ID: "r1", Label: "Dépannage à distance", Mode: "prepaid", Cents: 2000, Active: true},
-		{ID: "r2", Label: "Maintenance", Mode: "hourly", Cents: 4500, Active: true},
-		{ID: "r3", Label: "Installation d'imprimante réseau et pilotes", Mode: "prepaid", Cents: 3500, Active: true},
-		{ID: "r4", Label: "Assistance urgente", Mode: "hourly", Cents: 9000, Active: true},
-		{ID: "r5", Label: "Sauvegarde", Mode: "prepaid", Cents: 1500, Active: true},
+		{ID: "r1", Label: "Dépannage à distance", Mode: "prepaid", Cents: 2000, Active: true, PayTiming: "start"},
+		{ID: "r2", Label: "Maintenance", Mode: "hourly", Cents: 4500, Active: true, PayTiming: "start"},
+		{ID: "r3", Label: "Installation d'imprimante réseau et pilotes", Mode: "prepaid", Cents: 3500, Active: true, PayTiming: "end"},
+		{ID: "r4", Label: "Assistance urgente", Mode: "hourly", Cents: 9000, Active: true, PayTiming: "end"},
+		{ID: "r5", Label: "Sauvegarde", Mode: "prepaid", Cents: 1500, Active: true, PayTiming: "start"},
 	}
 	pending := &customerServiceBilling{Available: true, ActiveLicense: true, Terms: terms, Rates: rates}
 	acceptedTerms := terms
@@ -33,10 +33,13 @@ func servicesFixtures() map[string]*customerServiceBilling {
 		Available: true, ActiveLicense: true, Terms: acceptedTerms, Rates: rates,
 		Merchant: customerServiceMerchant{Enabled: true, AccountID: "acct_1Test"},
 		Work: []customerServiceWork{
-			{ID: "w1", Label: "Dépannage à distance", Mode: "prepaid", State: "prepared", AmountCents: 2000, CreatedAt: 1796900000, CheckoutURL: "https://checkout.example.test/x"},
-			{ID: "w2", Label: "Maintenance", Mode: "hourly", State: "open", AmountCents: 0, CreatedAt: 1796910000},
-			{ID: "w3", Label: "Maintenance", Mode: "hourly", State: "finished", Paid: true, AmountCents: 6750, CreatedAt: 1796920000},
-			{ID: "w4", Label: "Dépannage à distance", Mode: "prepaid", State: "cancelled", AmountCents: 2000, CreatedAt: 1796930000},
+			{ID: "w1", Label: "Dépannage à distance", Mode: "prepaid", PayTiming: "start", State: "prepared", AmountCents: 2000, CreatedAt: 1796900000, CheckoutURL: "https://checkout.example.test/x"},
+			{ID: "w2", Label: "Maintenance", Mode: "hourly", PayTiming: "start", State: "open", Authorized: true, HoldCents: 4500, CapMS: 3600000, AmountCents: 0, CreatedAt: 1796910000},
+			{ID: "w3", Label: "Maintenance", Mode: "hourly", PayTiming: "start", State: "finished", Paid: true, AmountCents: 3375, CreatedAt: 1796920000},
+			{ID: "w4", Label: "Dépannage à distance", Mode: "prepaid", PayTiming: "start", State: "cancelled", AmountCents: 2000, CreatedAt: 1796930000},
+			{ID: "w5", Label: "Assistance urgente", Mode: "hourly", PayTiming: "end", State: "open", AmountCents: 0, CreatedAt: 1796940000},
+			{ID: "w6", Label: "Installation d'imprimante réseau et pilotes", Mode: "prepaid", PayTiming: "end", State: "finished", AmountCents: 3500, CreatedAt: 1796950000},
+			{ID: "w7", Label: "Maintenance", Mode: "hourly", PayTiming: "start", State: "prepared", HoldCents: 9000, CapMS: 7200000, CreatedAt: 1796960000, CheckoutURL: "https://checkout.example.test/y"},
 		},
 	}
 	empty := &customerServiceBilling{Available: true, ActiveLicense: true, Terms: terms}
@@ -152,5 +155,72 @@ func TestServicesAcceptTermsButtonSendsRequest(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("tab not reloaded after acceptance")
+	}
+}
+
+// TestServicesWorkActionsFollowPaymentTiming checks the buttons offered for
+// each payment timing and card-hold state (same rules as the website).
+func TestServicesWorkActionsFollowPaymentTiming(t *testing.T) {
+	SetLang(LangFR)
+	names := func(w customerServiceWork) string {
+		var out []string
+		for _, a := range servicesWorkActions(w, true) {
+			if a.kind == "open" {
+				out = append(out, "link")
+			} else {
+				out = append(out, a.action)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	cases := []struct {
+		name string
+		work customerServiceWork
+		want string
+	}{
+		{"hold to prepare", customerServiceWork{Mode: "hourly", PayTiming: "start", State: "prepared"}, "checkout,cancel"},
+		{"hold link sent", customerServiceWork{Mode: "hourly", PayTiming: "start", State: "prepared", CheckoutURL: "https://checkout.stripe.com/x"}, "link,cancel"},
+		{"hold confirmed", customerServiceWork{Mode: "hourly", PayTiming: "start", State: "open", Authorized: true, CheckoutURL: "https://checkout.stripe.com/x"}, "finish,cancel"},
+		{"hold to capture", customerServiceWork{Mode: "hourly", PayTiming: "start", State: "finished", Authorized: true, CheckoutURL: "https://checkout.stripe.com/x"}, "checkout"},
+		{"hold captured", customerServiceWork{Mode: "hourly", PayTiming: "start", State: "finished", Paid: true}, ""},
+		{"fixed price at the end, running", customerServiceWork{Mode: "prepaid", PayTiming: "end", State: "open"}, "finish,cancel"},
+		{"fixed price at the end, finished", customerServiceWork{Mode: "prepaid", PayTiming: "end", State: "finished", AmountCents: 3500}, "checkout"},
+		{"fixed price first, unpaid", customerServiceWork{Mode: "prepaid", PayTiming: "start", State: "prepared"}, "checkout,cancel"},
+		{"fixed price first, paid", customerServiceWork{Mode: "prepaid", PayTiming: "start", State: "prepared", Paid: true}, "finish"},
+		{"hourly at the end, finished", customerServiceWork{Mode: "hourly", PayTiming: "end", State: "finished", AmountCents: 900}, "checkout"},
+	}
+	for _, c := range cases {
+		if got := names(c.work); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	if text, _ := servicesPaymentBadge(customerServiceWork{Mode: "hourly", PayTiming: "start", State: "open", Authorized: true, HoldCents: 4500}); !strings.Contains(text, "garanti") {
+		t.Fatalf("hold badge: %q", text)
+	}
+}
+
+// TestServiceBridgeRefusesUntilTheAPIAllowsTheConnection keeps the app from
+// starting a metered session the API would refuse.
+func TestServiceBridgeRefusesUntilTheAPIAllowsTheConnection(t *testing.T) {
+	dir := t.TempDir()
+	w := &ServiceWork{ID: "SVC-x", PeerID: "123456789", Mode: "hourly", PayTiming: "start", State: "prepared", HoldCents: 6000, CapMS: 3600000}
+	if _, err := startServiceBridge("token", filepath.Join(dir, "session.json"), w); err == nil || !strings.Contains(err.Error(), "empreinte bancaire non confirmée") {
+		t.Fatalf("bridge started before the hold: %v", err)
+	}
+	w.Authorized, w.ConnectedMS = true, 3600000
+	if _, err := startServiceBridge("token", filepath.Join(dir, "session.json"), w); err == nil || !strings.Contains(err.Error(), "plafond de 1 h atteint") {
+		t.Fatalf("bridge started past the ceiling: %v", err)
+	}
+	if got := serviceHoldCents(4500, 90); got != 6750 {
+		t.Fatalf("hold amount %d", got)
+	}
+	if got := serviceRateChoice(ServiceRate{Label: "Maintenance", Mode: "hourly", Cents: 4500, PayTiming: "start"}); !strings.Contains(got, "empreinte bancaire") {
+		t.Fatal(got)
+	}
+	if got := serviceCeilingWarning(&ServiceWork{Mode: "hourly", PayTiming: "start", State: "open", Authorized: true, CapMS: 3600000, ConnectedMS: 3600000 - 4*60000}); !strings.Contains(got, "Plus que 4 min") {
+		t.Fatal(got)
+	}
+	if got := serviceWorkSummary(&ServiceWork{Label: "Maintenance", Mode: "hourly", PayTiming: "start", State: "open", Authorized: true, HoldCents: 4500, CapMS: 3600000}); !strings.Contains(got, "garanti (45.00 € bloqués") {
+		t.Fatal(got)
 	}
 }

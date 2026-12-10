@@ -206,19 +206,12 @@ func CustomerServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerFun
 				return
 			}
 			switch parts[1] {
-			case "finish", "cancel":
-				work, e = dbpkg.FinishServiceWork(db, work.ID, parts[1] == "cancel", time.Now())
-			case "checkout":
-				if !serviceAvailable(c) {
+			case "finish", "cancel", "checkout":
+				if parts[1] == "checkout" && !serviceAvailable(c) {
 					writeJSONError(w, "Paiements désactivés", 503)
 					return
 				}
-				unlock := lockServiceStripe("work:" + work.ID)
-				e = serviceCheckout(db, c, work)
-				unlock()
-				if e == nil {
-					work, e = dbpkg.GetServiceWork(db, work.ID)
-				}
+				work, e = serviceWorkAction(db, c, work, parts[1])
 			default:
 				writeJSONError(w, "Action inconnue", 404)
 				return
@@ -408,7 +401,7 @@ func TechnicianServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerF
 				writeJSONError(w, "Conditions indisponibles", 500)
 				return
 			}
-			writeJSON(w, 200, map[string]any{"enabled": serviceAvailable(c) && merchant.Enabled && accepted > 0, "rates": active, "work": visible})
+			writeJSON(w, 200, map[string]any{"enabled": serviceAvailable(c) && merchant.Enabled && accepted > 0, "rates": active, "work": visible, "cap_minutes": dbpkg.ServiceCapMinutes})
 			return
 		}
 		if !serviceAvailable(c) {
@@ -426,6 +419,7 @@ func TechnicianServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerF
 				Kind         string `json:"target_kind"`
 				Target       string `json:"target_id"`
 				ClientAgreed bool   `json:"client_agreed"`
+				CapMinutes   int64  `json:"cap_minutes"`
 			}
 			if decodeSingleJSON(r, &v) != nil || !v.ClientAgreed {
 				writeJSONError(w, "L'accord du client sur le tarif est requis", 400)
@@ -436,7 +430,7 @@ func TechnicianServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerF
 				writeJSONError(w, "Poste non autorisé ou non prêt", 403)
 				return
 			}
-			work, e := dbpkg.CreateServiceWork(db, l.CustomerID, l.LicenseID, member, v.Kind, v.Target, peer, v.RateID)
+			work, e := dbpkg.CreateServiceWork(db, l.CustomerID, l.LicenseID, member, v.Kind, v.Target, peer, v.RateID, v.CapMinutes)
 			if e != nil {
 				writeJSONError(w, e.Error(), 409)
 				return
@@ -481,15 +475,8 @@ func TechnicianServiceBillingHandler(db *sql.DB, c *config.Config) http.HandlerF
 				return
 			}
 			work, err = dbpkg.RecordServicePulse(db, work.ID, p.Connection, p.Sequence, p.Cumulative, p.Closed, time.Now())
-		case "finish", "cancel":
-			work, err = dbpkg.FinishServiceWork(db, work.ID, parts[1] == "cancel", time.Now())
-		case "checkout":
-			unlock := lockServiceStripe("work:" + work.ID)
-			defer unlock()
-			err = serviceCheckout(db, c, work)
-			if err == nil {
-				work, err = dbpkg.GetServiceWork(db, work.ID)
-			}
+		case "finish", "cancel", "checkout":
+			work, err = serviceWorkAction(db, c, work, parts[1])
 		default:
 			writeJSONError(w, "Action inconnue", 404)
 			return
@@ -522,6 +509,227 @@ type serviceCheckoutResponse struct {
 	Currency      string `json:"currency"`
 	Amount        int64  `json:"amount_total"`
 	Reference     string `json:"client_reference_id"`
+	// A string, or the object when expanded.
+	PaymentIntent json.RawMessage `json:"payment_intent"`
+}
+
+type servicePaymentIntent struct {
+	ID               string `json:"id"`
+	Status           string `json:"status"`
+	Currency         string `json:"currency"`
+	CaptureMethod    string `json:"capture_method"`
+	AmountCapturable int64  `json:"amount_capturable"`
+	AmountReceived   int64  `json:"amount_received"`
+}
+
+var errServiceIncoherent = errors.New("paiement incohérent")
+
+// serviceWorkAction runs finish, cancel or checkout. A card hold is captured
+// for the confirmed time when the work is finished, and released when it is
+// cancelled.
+func serviceWorkAction(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork, action string) (*dbpkg.ServiceWork, error) {
+	unlock := lockServiceStripe("work:" + work.ID)
+	defer unlock()
+	// Re-read under the lock: a concurrent action may have changed it.
+	work, err := dbpkg.GetServiceWork(db, work.ID)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
+	case "finish":
+		work, err = dbpkg.FinishServiceWork(db, work.ID, false, time.Now())
+		if err == nil && work.Held() && work.Authorized && !work.Paid {
+			if e := serviceSettle(db, c, work); e != nil {
+				return nil, fmt.Errorf("prestation clôturée, mais le débit n'est pas confirmé : %s. Réessayez avec « Débiter le montant »", e.Error())
+			}
+		}
+	case "cancel":
+		if work.Held() && (work.CheckoutStarted != 0 || work.Authorized) {
+			if err = serviceRelease(db, c, work); err == nil {
+				work, err = dbpkg.CancelReleasedServiceWork(db, work.ID, time.Now())
+			}
+			if err != nil {
+				return nil, err
+			}
+			return work, nil
+		}
+		work, err = dbpkg.FinishServiceWork(db, work.ID, true, time.Now())
+	case "checkout":
+		if !serviceAvailable(c) {
+			return nil, errors.New("paiements désactivés")
+		}
+		if work.Held() && work.State == "finished" {
+			err = serviceSettle(db, c, work)
+		} else {
+			err = serviceCheckout(db, c, work)
+		}
+	default:
+		return nil, dbpkg.ErrServiceState
+	}
+	if err != nil {
+		return nil, err
+	}
+	return dbpkg.GetServiceWork(db, work.ID)
+}
+
+func serviceIntent(c *config.Config, account, id string) (*servicePaymentIntent, error) {
+	path, err := stripePath("payment_intents", id)
+	if err != nil {
+		return nil, err
+	}
+	var pi servicePaymentIntent
+	if err = serviceStripe(c, account, "GET", path, "", nil, &pi); err != nil {
+		return nil, err
+	}
+	if pi.ID != id {
+		return nil, errServiceIncoherent
+	}
+	return &pi, nil
+}
+
+// serviceSettle captures the confirmed time of a finished card hold, or
+// releases the hold when there is nothing payable (under 0.50 EUR).
+func serviceSettle(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) error {
+	work, err := dbpkg.GetServiceWork(db, work.ID)
+	if err != nil {
+		return err
+	}
+	if work.Paid {
+		return nil
+	}
+	if !work.Held() || work.State != "finished" || !work.Authorized || work.PaymentIntent == "" || work.AmountCents > work.HoldCents {
+		return dbpkg.ErrServiceState
+	}
+	pi, err := serviceIntent(c, work.AccountID, work.PaymentIntent)
+	if err != nil {
+		return err
+	}
+	path, _ := stripePath("payment_intents", pi.ID)
+	if work.AmountCents < 50 {
+		if pi.Status == "requires_capture" {
+			if err = serviceStripe(c, work.AccountID, "POST", path+"/cancel", "rd-service-release-"+work.ID, url.Values{}, pi); err != nil {
+				return err
+			}
+		}
+		if pi.Status != "canceled" {
+			return errors.New("libération de l'empreinte non confirmée par Stripe")
+		}
+		return dbpkg.MarkServiceReleased(db, work.ID, pi.ID)
+	}
+	switch pi.Status {
+	case "succeeded":
+	case "requires_capture":
+		form := url.Values{"amount_to_capture": {strconv.FormatInt(work.AmountCents, 10)}}
+		if err = serviceStripe(c, work.AccountID, "POST", path+"/capture", fmt.Sprintf("rd-service-capture-%s-%d", work.ID, work.AmountCents), form, pi); err != nil {
+			return err
+		}
+	case "canceled":
+		return errors.New("empreinte expirée ou annulée chez Stripe : aucun montant n'a pu être débité ; réglez ce paiement directement avec le client")
+	default:
+		return errors.New("empreinte dans un état inattendu chez Stripe")
+	}
+	if pi.Status != "succeeded" || pi.AmountReceived != work.AmountCents || pi.Currency != "eur" {
+		return errors.New("débit non confirmé par Stripe")
+	}
+	return dbpkg.MarkServiceCaptured(db, work.ID, pi.ID)
+}
+
+// serviceRelease frees a card hold (or closes its unpaid Checkout link) so
+// the work can be cancelled without any payment.
+func serviceRelease(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) error {
+	if work.CheckoutID == "" {
+		if work.CheckoutStarted != 0 {
+			return errors.New("création du lien de paiement en cours : réessayez dans un instant")
+		}
+		return nil
+	}
+	session, err := serviceReconcile(db, c, work)
+	if err != nil {
+		return err
+	}
+	if work, err = dbpkg.GetServiceWork(db, work.ID); err != nil {
+		return err
+	}
+	if work.Paid {
+		return errors.New("un paiement existe : gérer le remboursement depuis Stripe")
+	}
+	if work.PaymentIntent != "" {
+		pi, e := serviceIntent(c, work.AccountID, work.PaymentIntent)
+		if e != nil {
+			return e
+		}
+		path, _ := stripePath("payment_intents", pi.ID)
+		if pi.Status == "requires_capture" {
+			if e = serviceStripe(c, work.AccountID, "POST", path+"/cancel", "rd-service-release-"+work.ID, url.Values{}, pi); e != nil {
+				return e
+			}
+		}
+		if pi.Status != "canceled" {
+			return errors.New("libération de l'empreinte non confirmée par Stripe : vérifiez dans Stripe")
+		}
+		return nil
+	}
+	switch session.Status {
+	case "expired":
+		return nil
+	case "open":
+		path, e := stripePath("checkout/sessions", session.ID)
+		if e != nil {
+			return e
+		}
+		var closed serviceCheckoutResponse
+		if e = serviceStripe(c, work.AccountID, "POST", path+"/expire", "", url.Values{}, &closed); e != nil {
+			return e
+		}
+		if closed.Status != "expired" {
+			return errors.New("fermeture du lien de paiement non confirmée par Stripe")
+		}
+		return nil
+	}
+	return errors.New("paiement en cours de confirmation chez Stripe : réessayez dans un instant")
+}
+
+// serviceReconcile reads a work's Checkout session from Stripe and records a
+// confirmed payment or card hold. It never trusts the browser return.
+func serviceReconcile(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) (*serviceCheckoutResponse, error) {
+	path, err := stripePath("checkout/sessions", work.CheckoutID)
+	if err != nil {
+		return nil, err
+	}
+	if work.Held() {
+		path += "?expand%5B%5D=payment_intent"
+	}
+	var s serviceCheckoutResponse
+	if err = serviceStripe(c, work.AccountID, "GET", path, "", nil, &s); err != nil {
+		return nil, err
+	}
+	want := work.AmountCents
+	if work.Held() {
+		want = work.HoldCents
+	}
+	if s.ID != work.CheckoutID || s.Reference != work.ID || s.Mode != "payment" || s.Currency != "eur" || s.Amount != want {
+		return nil, errServiceIncoherent
+	}
+	if !work.Held() {
+		if s.PaymentStatus == "paid" {
+			_, err = db.Exec(`UPDATE service_work SET paid=1 WHERE id=? AND checkout_id=? AND account_id=?`, work.ID, s.ID, work.AccountID)
+		}
+		return &s, err
+	}
+	if s.Status != "complete" || len(s.PaymentIntent) == 0 || s.PaymentIntent[0] != '{' {
+		return &s, nil
+	}
+	var pi servicePaymentIntent
+	if err = json.Unmarshal(s.PaymentIntent, &pi); err != nil || !strings.HasPrefix(pi.ID, "pi_") || !stripeObjectID.MatchString(pi.ID) {
+		return nil, errServiceIncoherent
+	}
+	if pi.CaptureMethod != "manual" || pi.Currency != "eur" {
+		return nil, errServiceIncoherent
+	}
+	if pi.Status == "requires_capture" && pi.AmountCapturable == work.HoldCents {
+		err = dbpkg.MarkServiceAuthorized(db, work.ID, s.ID, pi.ID)
+	}
+	return &s, err
 }
 
 func serviceCheckout(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) error {
@@ -533,15 +741,27 @@ func serviceCheckout(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) erro
 	if work.Paid {
 		return nil
 	}
-	if work.State == "cancelled" || (work.Mode == "hourly" && work.State != "finished") || (work.Mode == "prepaid" && work.State != "prepared") {
+	// Paid at the start (fixed price, or card hold for an hourly rate) the
+	// link is created before the connection; at the end, once finished.
+	wantState := "finished"
+	if work.PayTiming == "start" {
+		wantState = "prepared"
+	}
+	if work.State != wantState {
 		return dbpkg.ErrServiceState
 	}
-	if work.AmountCents < 50 {
+	amount := work.AmountCents
+	if work.Held() {
+		if work.Authorized {
+			return nil
+		}
+		amount = work.HoldCents
+	}
+	if amount < 50 {
 		return errors.New("montant inférieur au minimum Stripe de 0,50 € : aucun paiement créé et aucune majoration appliquée")
 	}
 	if work.CheckoutID != "" {
-		var s serviceCheckoutResponse
-		err = serviceStripe(c, work.AccountID, "GET", "checkout/sessions/"+work.CheckoutID, "", nil, &s)
+		s, err := serviceReconcile(db, c, work)
 		if err != nil {
 			return err
 		}
@@ -568,8 +788,12 @@ func serviceCheckout(db *sql.DB, c *config.Config, work *dbpkg.ServiceWork) erro
 		return errors.New("paiement ancien à réconcilier, nouvelle création bloquée")
 	}
 	var s serviceCheckoutResponse
-	form := url.Values{"mode": {"payment"}, "payment_method_types[0]": {"card"}, "client_reference_id": {work.ID}, "line_items[0][price_data][currency]": {"eur"}, "line_items[0][price_data][unit_amount]": {strconv.FormatInt(work.AmountCents, 10)}, "line_items[0][price_data][product_data][name]": {work.Label}, "line_items[0][quantity]": {"1"}, "metadata[relaisdesk_service]": {work.ID}, "success_url": {strings.TrimRight(c.PublicWebsiteURL, "/") + "/paiement-prestation.html"}, "cancel_url": {strings.TrimRight(c.PublicWebsiteURL, "/") + "/paiement-prestation.html?cancel=1"}}
-	if work.Mode == "hourly" {
+	form := url.Values{"mode": {"payment"}, "payment_method_types[0]": {"card"}, "client_reference_id": {work.ID}, "line_items[0][price_data][currency]": {"eur"}, "line_items[0][price_data][unit_amount]": {strconv.FormatInt(amount, 10)}, "line_items[0][price_data][product_data][name]": {work.Label}, "line_items[0][quantity]": {"1"}, "metadata[relaisdesk_service]": {work.ID}, "success_url": {strings.TrimRight(c.PublicWebsiteURL, "/") + "/paiement-prestation.html"}, "cancel_url": {strings.TrimRight(c.PublicWebsiteURL, "/") + "/paiement-prestation.html?cancel=1"}}
+	if work.Held() {
+		// Card hold: authorised now, only the confirmed time is captured.
+		form.Set("payment_intent_data[capture_method]", "manual")
+		form.Set("line_items[0][price_data][product_data][description]", fmt.Sprintf("Empreinte bancaire : %.2f EUR maximum bloqués (%s à %.2f EUR/heure). Seul le temps de connexion confirmé sera débité à la fin de l'intervention ; le reste est libéré.", float64(work.HoldCents)/100, serviceDuration(work.CapMS), float64(work.RateCents)/100))
+	} else if work.Mode == "hourly" {
 		form.Set("line_items[0][price_data][product_data][description]", fmt.Sprintf("%.2f minutes de connexion confirmée à %.2f EUR/heure, au prorata et arrondi au centime sur le total.", float64(work.ConnectedMS)/60000, float64(work.RateCents)/100))
 	}
 	err = serviceStripe(c, work.AccountID, "POST", "checkout/sessions", "rd-service-checkout-"+work.ID, form, &s)
@@ -629,20 +853,15 @@ func ServiceStripeWebhookHandler(db *sql.DB, c *config.Config) http.HandlerFunc 
 			writeJSONError(w, "Réessayer", 500)
 			return
 		}
-		var s serviceCheckoutResponse
-		if err = serviceStripe(c, work.AccountID, "GET", "checkout/sessions/"+work.CheckoutID, "", nil, &s); err != nil {
-			writeJSONError(w, "Réessayer", 503)
-			return
-		}
-		if s.ID != work.CheckoutID || s.Reference != work.ID || s.Mode != "payment" || s.Currency != "eur" || s.Amount != work.AmountCents {
+		if work.AccountID != event.Account {
 			writeJSONError(w, "Paiement incohérent", 400)
 			return
 		}
-		if s.PaymentStatus == "paid" {
-			_, err = db.Exec(`UPDATE service_work SET paid=1 WHERE id=? AND checkout_id=? AND account_id=?`, work.ID, s.ID, event.Account)
-		}
-		if err != nil {
-			writeJSONError(w, "Réessayer", 500)
+		if _, err = serviceReconcile(db, c, work); errors.Is(err, errServiceIncoherent) {
+			writeJSONError(w, "Paiement incohérent", 400)
+			return
+		} else if err != nil {
+			writeJSONError(w, "Réessayer", 503)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"received": true})
@@ -655,4 +874,15 @@ func scanServiceWebhook(db *sql.DB, account, session string) (*dbpkg.ServiceWork
 		return nil, err
 	}
 	return dbpkg.GetServiceWork(db, id)
+}
+
+func serviceDuration(ms int64) string {
+	minutes := ms / 60000
+	if minutes%60 == 0 {
+		return fmt.Sprintf("%d h", minutes/60)
+	}
+	if minutes > 60 {
+		return fmt.Sprintf("%d h %02d", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("%d min", minutes)
 }
