@@ -21,7 +21,7 @@ quatre points à traiter, dont deux côté exploitation du serveur.
 | 1 | Moyenne | Serveur : noyau mis à jour non chargé, 7 mises à jour de sécurité en attente | **Corrigé le 10/12** (11 paquets, redémarrage sur 6.8.0-1071) |
 | 2 | Moyenne | hbbs embarque une version de SQLite vulnérable (RUSTSEC-2026-0459) | **Corrigé le 10/12** (sqlx 0.9, SQLite 3.54.1, déployé) |
 | 3 | Moyenne | Jeton maître d'administration sans 2FA | Le retirer de la configuration ou le restreindre |
-| 4 | Faible | Espace client sans politique CSP sur les scripts | **Corrigé le 10/12** dans `relaisdesk/client/.htaccess` (à publier sur OVH) |
+| 4 | — | Espace client sans politique CSP sur les scripts | **Faux positif** : CSP déjà présente dans les pages (voir suivi) |
 | 5 | Info | Durcissements mineurs du service et du serveur | Facultatif |
 
 ## Suivi des corrections (10 décembre 2026)
@@ -33,9 +33,16 @@ quatre points à traiter, dont deux côté exploitation du serveur.
   (`sqlx` 0.9.1, `libsqlite3-sys` 0.40.0, SQLite 3.54.1 embarqué), exception CI retirée.
   Image `relaisdesk/rustdesk-server:sqlx09-20261210-amd64` déployée — voir
   `docs/rapports/DEPLOIEMENT_SERVEUR_SQLX09_2026-12-10.md`.
-- **4** : CSP stricte écrite et testée localement (aucune violation ; bouton Google,
-  QR code 2FA et panneaux fonctionnels). Active une fois `relaisdesk/client/.htaccess`
-  publié sur OVH.
+- **4** : **faux positif, correction annulée.** `client/index.html` et
+  `client/login-desktop.html` portent déjà une CSP stricte en balise `<meta>`,
+  adaptée à chaque page ; l'audit n'avait relevé que les en-têtes HTTP. La CSP
+  ajoutée en en-tête s'est cumulée à celle des pages et a bloqué, une fois publiée
+  sur OVH, la remise de la connexion Google aux applications de bureau
+  (`connect-src` et `form-action` vers `http://127.0.0.1:<port>/callback`),
+  ainsi que les avatars Google. L'en-tête est revenu à `frame-ancestors 'none'`
+  (seule directive qu'une balise `<meta>` ne peut pas porter). Le test local ne
+  couvrait que `index.html` : toute CSP en en-tête doit désormais être testée
+  page par page, y compris `login-desktop.html` avec un faux récepteur local.
 - **3** : en attente d'une décision de l'exploitant.
 
 ## Détail
