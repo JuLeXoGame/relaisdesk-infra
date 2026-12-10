@@ -39,7 +39,7 @@
     .lang-check{font-size:12px;color:#60a5fa;display:none;margin-left:auto;font-weight:700}
     .lang-dropdown-item.active .lang-check{display:inline-block}
   </style>
-  <link rel="stylesheet" href="styles.css?v=20261003-fleet-explorer">
+  <link rel="stylesheet" href="styles.css?v=20261210-layout">
 </head>
 <body>
   <div class="glow glow-one"></div>
@@ -262,7 +262,7 @@
           <label for="teamLicense" id="teamLicenseLabel">Forfait</label><select id="teamLicense"></select>
           <p id="teamCapacity" role="status"></p>
           <button type="button" class="button primary" id="teamInvite">Inviter un technicien</button>
-          <input id="teamSearchInput" type="search" placeholder="Rechercher par e-mail, forfait, statut…" aria-label="Rechercher un membre">
+          <input id="teamSearchInput" type="search" placeholder="Rechercher par nom, e-mail, forfait, statut…" aria-label="Rechercher un membre">
           <div class="team-explorer">
             <div class="fleet-tree-pane team-tree-pane">
               <div class="fleet-pane-head">Dossiers</div>
@@ -436,7 +436,6 @@
                       <th data-i18n="th_device_status">Statut</th>
                       <th data-i18n="th_device_alias">Nom / Machine</th>
                       <th data-i18n="th_device_os">Système</th>
-                      <th data-i18n="th_device_folder">Dossier</th>
                       <th data-i18n="th_rustdesk_id">ID RustDesk</th>
                       <th data-i18n="th_perm_code">Code Permanent</th>
                       <th data-i18n="th_last_seen">Dernière activité</th>
@@ -444,7 +443,7 @@
                     </tr>
                   </thead>
                   <tbody id="devicesBody">
-                    <tr><td colspan="8" class="empty" data-i18n="loading_devices">Chargement du parc de machines...</td></tr>
+                    <tr><td colspan="7" class="empty" data-i18n="loading_devices">Chargement du parc de machines...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -477,22 +476,46 @@
 
       <section class="panel" id="panel-services">
         <div class="card">
-          <h2>Vos prestations et les paiements de vos clients</h2>
-          <p>Ces encaissements reviennent à votre entreprise, sur votre compte Stripe. Ils sont distincts de votre abonnement RelaisDesk. Les frais Stripe restent applicables.</p>
-          <p id="serviceStatus" role="status"></p>
-          <p id="serviceTermsStatus" role="status"></p>
-          <form id="serviceTermsForm" class="stack">
-            <p><a href="../prestations/conditions-2026-09-19.html" target="_blank" rel="noopener">Lire les conditions de cette option</a> · <a href="../prestations/conditions-2026-09-19.txt" download>Conserver une copie</a></p>
-            <label><input id="serviceTermsAccept" type="checkbox" required> Je suis habilité à engager mon entreprise et j'accepte les conditions de l'option prestations, version 2026-09-24-prestations-v2, y compris leur complément RGPD.</label>
-            <button class="button secondary" type="submit">Enregistrer mon acceptation</button>
-          </form>
-          <div class="actions">
-            <button id="serviceConnect" class="button secondary" type="button">Configurer mon compte Stripe</button>
-            <button id="serviceToggle" class="button primary" type="button">Activer les prestations</button>
-            <button id="serviceRefresh" class="button secondary" type="button">Actualiser</button>
+          <div class="service-head">
+            <h2>Vos prestations et les paiements de vos clients</h2>
+            <button id="serviceRefresh" class="button secondary service-refresh" type="button">Actualiser</button>
           </div>
-          <p>Forfait prépayé : règlement avant la prise en main. Tarif horaire : seules les périodes connectées sont comptées au prorata, règlement après fermeture de la prise en main. Le client paie sur une page Stripe externe.</p>
-          <p>Vous restez responsable de l'information préalable du client, de son accord, des taxes applicables, de la facture de prestation et des remboursements. Un reçu de paiement ne remplace pas nécessairement votre facture. Configurez également vos informations commerciales et de contact dans Stripe.</p>
+          <p class="muted">Ces encaissements reviennent à votre entreprise, sur votre compte Stripe. Ils sont distincts de votre abonnement RelaisDesk. Les frais Stripe restent applicables.</p>
+          <p id="serviceStatus" class="service-status" role="status"></p>
+          <ol class="service-steps">
+            <li class="service-step" id="serviceStepTerms">
+              <span class="service-step-num" aria-hidden="true">1</span>
+              <div class="service-step-body">
+                <h3>Accepter les conditions de l’option</h3>
+                <p id="serviceTermsStatus" class="muted" role="status"></p>
+                <form id="serviceTermsForm" class="service-terms-form">
+                  <p class="service-links"><a href="../prestations/conditions-2026-09-19.html" target="_blank" rel="noopener">Lire les conditions de cette option</a> · <a href="../prestations/conditions-2026-09-19.txt" download>Conserver une copie</a></p>
+                  <label class="service-check"><input id="serviceTermsAccept" type="checkbox" required><span>Je suis habilité à engager mon entreprise et j'accepte les conditions de l'option prestations, version 2026-09-24-prestations-v2, y compris leur complément RGPD.</span></label>
+                  <button class="button primary" type="submit">Enregistrer mon acceptation</button>
+                </form>
+              </div>
+            </li>
+            <li class="service-step" id="serviceStepStripe">
+              <span class="service-step-num" aria-hidden="true">2</span>
+              <div class="service-step-body">
+                <h3>Configurer votre compte Stripe</h3>
+                <p class="muted">Vos clients paient sur une page Stripe externe ; l’argent arrive directement sur votre compte. Renseignez aussi vos informations commerciales et de contact dans Stripe.</p>
+                <button id="serviceConnect" class="button secondary" type="button">Configurer mon compte Stripe</button>
+              </div>
+            </li>
+            <li class="service-step" id="serviceStepEnable">
+              <span class="service-step-num" aria-hidden="true">3</span>
+              <div class="service-step-body">
+                <h3>Activer les prestations</h3>
+                <p class="muted">Vos techniciens pourront alors choisir « Connexion &amp; Prestation » dans l’application.</p>
+                <button id="serviceToggle" class="button primary" type="button">Activer les prestations</button>
+              </div>
+            </li>
+          </ol>
+          <div class="service-notes">
+            <p><strong>Forfait prépayé :</strong> règlement avant la prise en main. <strong>Tarif horaire :</strong> seules les périodes connectées sont comptées au prorata, règlement après fermeture de la prise en main.</p>
+            <p>Vous restez responsable de l'information préalable du client, de son accord, des taxes applicables, de la facture de prestation et des remboursements. Un reçu de paiement ne remplace pas nécessairement votre facture.</p>
+          </div>
         </div>
         <div class="card">
           <h2>Catalogue commun à votre équipe</h2>
@@ -815,9 +838,9 @@
   <script src="../i18n.js?v=20260920-interventions" defer></script>
   <script src="qrcode.min.js?v=20260911-2fa" defer></script>
   <script src="subscription-cancellation.js?v=20260912-legal-ui" defer></script>
-  <script src="app.js?v=20261003-fleet-explorer" defer></script>
-  <script src="teams.js?v=20260919-prestations" defer></script>
-  <script src="services.js?v=20260919-prestations-legal" defer></script>
+  <script src="app.js?v=20261210-no-folder-column" defer></script>
+  <script src="teams.js?v=20261210-layout" defer></script>
+  <script src="services.js?v=20261210-layout" defer></script>
   <script src="../maintenance.js"></script>
 </body>
 </html>

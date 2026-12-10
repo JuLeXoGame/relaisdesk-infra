@@ -3,6 +3,7 @@ package handlers
 import (
 	dbpkg "database"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -36,6 +37,8 @@ func CustomerTeamHandler(db *sql.DB) http.HandlerFunc {
 type teamInvitationRequest struct {
 	LicenseID string   `json:"license_id"`
 	Email     string   `json:"email"`
+	FirstName string   `json:"first_name"`
+	LastName  string   `json:"last_name"`
 	FolderIDs []string `json:"folder_ids"`
 }
 
@@ -51,7 +54,11 @@ func CustomerTeamInviteHandler(db *sql.DB) http.HandlerFunc {
 			writeJSONError(w, "Requête invalide", 400)
 			return
 		}
-		member, err := dbpkg.CreateTeamInvitation(db, identity.ID, req.LicenseID, req.Email, req.FolderIDs)
+		member, err := dbpkg.CreateNamedTeamInvitation(db, identity.ID, req.LicenseID, req.Email, dbpkg.TeamMemberName{FirstName: req.FirstName, LastName: req.LastName}, req.FolderIDs)
+		if errors.Is(err, dbpkg.ErrTeamMemberName) {
+			writeJSONError(w, "Prénom ou nom invalide (80 caractères maximum).", 400)
+			return
+		}
 		if err != nil {
 			writeJSONError(w, "Invitation refusée : vérifiez l’offre, les places disponibles, l’adresse et les dossiers.", 409)
 			return
@@ -92,12 +99,28 @@ func CustomerTeamMemberHandler(db *sql.DB) http.HandlerFunc {
 		case r.Method == http.MethodPut && !resend:
 			var req struct {
 				FolderIDs []string `json:"folder_ids"`
+				FirstName *string  `json:"first_name"`
+				LastName  *string  `json:"last_name"`
 			}
 			if e := decodeSingleJSON(r, &req); e != nil {
 				writeJSONError(w, "Requête invalide", 400)
 				return
 			}
-			err = dbpkg.UpdateTeamFolders(db, identity.ID, id, req.FolderIDs)
+			var name *dbpkg.TeamMemberName
+			if req.FirstName != nil || req.LastName != nil {
+				name = &dbpkg.TeamMemberName{}
+				if req.FirstName != nil {
+					name.FirstName = *req.FirstName
+				}
+				if req.LastName != nil {
+					name.LastName = *req.LastName
+				}
+			}
+			err = dbpkg.UpdateTeamMember(db, identity.ID, id, req.FolderIDs, name)
+			if errors.Is(err, dbpkg.ErrTeamMemberName) {
+				writeJSONError(w, "Prénom ou nom invalide (80 caractères maximum).", 400)
+				return
+			}
 		case r.Method == http.MethodDelete && !resend:
 			err = dbpkg.RevokeTeamMember(db, identity.ID, id)
 			if err == nil {

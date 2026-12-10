@@ -1744,7 +1744,7 @@ function renderDevices(devices) {
   if (!devices.length) {
     const row = tbody.insertRow();
     const cell = row.insertCell();
-    cell.colSpan = 8;
+    cell.colSpan = 7;
     cell.className = 'empty';
     cell.textContent = t('no_devices_yet');
     return;
@@ -1789,26 +1789,7 @@ function renderDevices(devices) {
     osCell.append(renderOSBadge(item.os));
     row.append(osCell);
 
-    // 4. Folder
-    const folderCell = document.createElement('td');
-    if (item.folder_id) {
-      const fTag = document.createElement('span');
-      fTag.className = 'device-folder-tag';
-      fTag.textContent = getFolderName(item.folder_id);
-      fTag.title = 'Naviguer dans ce dossier';
-      fTag.style.cursor = 'pointer';
-      fTag.addEventListener('click', () => selectFleetFolder(item.folder_id, false));
-      folderCell.append(fTag);
-    } else {
-      const noFolder = document.createElement('span');
-      noFolder.style.color = 'var(--muted)';
-      noFolder.style.fontSize = '12px';
-      noFolder.textContent = '—';
-      folderCell.append(noFolder);
-    }
-    row.append(folderCell);
-
-    // 5. RustDesk ID
+    // 4. RustDesk ID
     const rdCell = document.createElement('td');
     const rdCode = document.createElement('strong');
     rdCode.style.fontFamily = 'monospace';
@@ -1818,7 +1799,7 @@ function renderDevices(devices) {
     rdCell.append(rdCode);
     row.append(rdCell);
 
-    // 6. Permanent Code
+    // 5. Permanent Code
     const permCell = document.createElement('td');
     const permCode = document.createElement('span');
     permCode.style.fontFamily = 'monospace';
@@ -1829,12 +1810,12 @@ function renderDevices(devices) {
     permCell.append(permCode);
     row.append(permCell);
 
-    // 7. Last Activity
+    // 6. Last Activity
     const lastSeenCell = document.createElement('td');
     lastSeenCell.textContent = formatDate(item.last_seen_at || item.created_at, true);
     row.append(lastSeenCell);
 
-    // 8. Actions
+    // 7. Actions
     const actionCell = document.createElement('td');
 
     // 1-Click Connect button (if RustDesk ID is known)

@@ -21,6 +21,10 @@
       byId('serviceToggle').textContent = next.merchant.enabled ? 'Désactiver les nouvelles prestations' : 'Activer les prestations';
       byId('serviceToggle').disabled = !next.merchant.enabled && !configurable;
       byId('serviceConnect').disabled = !configurable;
+      byId('serviceConnect').textContent = next.merchant.account_id ? 'Reprendre ou modifier la configuration Stripe' : 'Configurer mon compte Stripe';
+      byId('serviceStepTerms').classList.toggle('done', accepted);
+      byId('serviceStepStripe').classList.toggle('done', !!next.merchant.enabled);
+      byId('serviceStepEnable').classList.toggle('done', !!next.merchant.enabled);
       byId('serviceRateForm').querySelector('button').disabled = !configurable;
       byId('serviceRates').replaceChildren();
       for (const rate of next.rates) {
@@ -96,5 +100,5 @@
       byId('serviceRateForm').reset(); await load();
     } catch (e) { report(e); } finally { button.disabled = !current?.available; }
   });
-  window.rdServices = { load, navigation, clear() { generation++; current = null; byId('serviceRates').replaceChildren(); byId('serviceWork').replaceChildren(); byId('serviceStatus').textContent = ''; byId('serviceTermsStatus').textContent = ''; byId('serviceTermsForm').reset(); byId('serviceTermsForm').hidden = true; byId('serviceRateForm').reset(); byId('servicesNav').hidden = true; } };
+  window.rdServices = { load, navigation, clear() { generation++; current = null; byId('serviceRates').replaceChildren(); byId('serviceWork').replaceChildren(); byId('serviceStatus').textContent = ''; byId('serviceTermsStatus').textContent = ''; byId('serviceTermsForm').reset(); byId('serviceTermsForm').hidden = true; byId('serviceRateForm').reset(); byId('servicesNav').hidden = true; for (const id of ['serviceStepTerms', 'serviceStepStripe', 'serviceStepEnable']) byId(id).classList.remove('done'); } };
 })();
