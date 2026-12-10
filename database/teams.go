@@ -6,6 +6,8 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const TeamInviteLifetime = 48 * time.Hour
@@ -14,12 +16,53 @@ const MaxTeamFolderGrants = 100
 var ErrTeamAccess = errors.New("équipe ou utilisateur non autorisé")
 var ErrTeamCapacity = errors.New("nombre maximal d'utilisateurs atteint pour cette licence")
 var ErrTeamInvite = errors.New("invitation invalide, expirée ou révoquée")
+var ErrTeamMemberName = errors.New("prénom ou nom invalide (80 caractères maximum)")
+
+const MaxTeamMemberNameLength = 80
+
+// TeamMemberName is the first and last name the team owner records for a
+// technician. It is a label for the owner only: it is not checked against
+// the technician's account and grants nothing.
+type TeamMemberName struct {
+	FirstName string
+	LastName  string
+}
+
+func normalizeTeamMemberNamePart(value string) (string, error) {
+	if !utf8.ValidString(value) {
+		return "", ErrTeamMemberName
+	}
+	value = strings.Join(strings.Fields(value), " ")
+	if utf8.RuneCountInString(value) > MaxTeamMemberNameLength {
+		return "", ErrTeamMemberName
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "", ErrTeamMemberName
+		}
+	}
+	return value, nil
+}
+
+func (n TeamMemberName) normalized() (TeamMemberName, error) {
+	first, err := normalizeTeamMemberNamePart(n.FirstName)
+	if err != nil {
+		return n, err
+	}
+	last, err := normalizeTeamMemberNamePart(n.LastName)
+	if err != nil {
+		return n, err
+	}
+	return TeamMemberName{FirstName: first, LastName: last}, nil
+}
 
 type TeamMember struct {
 	MemberID         string   `json:"member_id"`
 	LicenseID        string   `json:"license_id"`
 	OwnerCustomerID  int64    `json:"-"`
 	Email            string   `json:"email"`
+	FirstName        string   `json:"first_name"`
+	LastName         string   `json:"last_name"`
 	MemberCustomerID int64    `json:"-"`
 	Status           string   `json:"status"`
 	InviteExpiresAt  string   `json:"invite_expires_at,omitempty"`
@@ -108,8 +151,8 @@ func ListTeamLicenses(db *sql.DB, owner int64) ([]TeamLicense, error) {
 
 func teamMember(q teamQueryer, id string) (*TeamMember, error) {
 	var m TeamMember
-	err := q.QueryRow(`SELECT member_id,license_id,owner_customer_id,email,COALESCE(member_customer_id,0),status,COALESCE(invite_expires_at,'')
-		FROM team_members WHERE member_id=?`, id).Scan(&m.MemberID, &m.LicenseID, &m.OwnerCustomerID, &m.Email, &m.MemberCustomerID, &m.Status, &m.InviteExpiresAt)
+	err := q.QueryRow(`SELECT member_id,license_id,owner_customer_id,email,first_name,last_name,COALESCE(member_customer_id,0),status,COALESCE(invite_expires_at,'')
+		FROM team_members WHERE member_id=?`, id).Scan(&m.MemberID, &m.LicenseID, &m.OwnerCustomerID, &m.Email, &m.FirstName, &m.LastName, &m.MemberCustomerID, &m.Status, &m.InviteExpiresAt)
 	if err != nil {
 		return nil, ErrTeamAccess
 	}
@@ -231,6 +274,16 @@ func setTeamFolders(tx *sql.Tx, m *TeamMember, folders []string) error {
 }
 
 func CreateTeamInvitation(db *sql.DB, owner int64, licenseID, email string, folders []string) (*TeamMember, error) {
+	return CreateNamedTeamInvitation(db, owner, licenseID, email, TeamMemberName{}, folders)
+}
+
+// CreateNamedTeamInvitation invites email and records the name the owner gave
+// for this technician. Re-inviting an expired or revoked address replaces it.
+func CreateNamedTeamInvitation(db *sql.DB, owner int64, licenseID, email string, name TeamMemberName, folders []string) (*TeamMember, error) {
+	name, err := name.normalized()
+	if err != nil {
+		return nil, err
+	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	parsed, err := mail.ParseAddress(email)
 	if err != nil || parsed.Address != email || len(email) > 254 || strings.ContainsAny(email, "\r\n\t") {
@@ -285,13 +338,14 @@ func CreateTeamInvitation(db *sql.DB, owner int64, licenseID, email string, fold
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	end := time.Now().UTC().Add(TeamInviteLifetime).Format(time.RFC3339)
-	_, err = tx.Exec(`INSERT INTO team_members(member_id,license_id,owner_customer_id,email,status,invite_expires_at,created_at,updated_at)
-		VALUES (?,?,?,?,'invited',?,?,?) ON CONFLICT(license_id,email) DO UPDATE SET status='invited',invite_hash=NULL,
-		invite_expires_at=excluded.invite_expires_at,updated_at=excluded.updated_at,member_customer_id=NULL,accepted_at=NULL`, id, licenseID, owner, email, end, now, now)
+	_, err = tx.Exec(`INSERT INTO team_members(member_id,license_id,owner_customer_id,email,first_name,last_name,status,invite_expires_at,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,'invited',?,?,?) ON CONFLICT(license_id,email) DO UPDATE SET status='invited',invite_hash=NULL,
+		first_name=excluded.first_name,last_name=excluded.last_name,
+		invite_expires_at=excluded.invite_expires_at,updated_at=excluded.updated_at,member_customer_id=NULL,accepted_at=NULL`, id, licenseID, owner, email, name.FirstName, name.LastName, end, now, now)
 	if err != nil {
 		return nil, err
 	}
-	m := &TeamMember{MemberID: id, LicenseID: licenseID, OwnerCustomerID: owner, Email: email, Status: "invited", InviteExpiresAt: end, Folders: folders}
+	m := &TeamMember{MemberID: id, LicenseID: licenseID, OwnerCustomerID: owner, Email: email, FirstName: name.FirstName, LastName: name.LastName, Status: "invited", InviteExpiresAt: end, Folders: folders}
 	if err = setTeamFolders(tx, m, folders); err != nil {
 		return nil, err
 	}
@@ -302,6 +356,19 @@ func CreateTeamInvitation(db *sql.DB, owner int64, licenseID, email string, fold
 }
 
 func UpdateTeamFolders(db *sql.DB, owner int64, id string, folders []string) error {
+	return UpdateTeamMember(db, owner, id, folders, nil)
+}
+
+// UpdateTeamMember replaces the member's folder grants and, when name is not
+// nil, the name the owner recorded for this technician.
+func UpdateTeamMember(db *sql.DB, owner int64, id string, folders []string, name *TeamMemberName) error {
+	var clean TeamMemberName
+	if name != nil {
+		var err error
+		if clean, err = name.normalized(); err != nil {
+			return err
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -318,7 +385,11 @@ func UpdateTeamFolders(db *sql.DB, owner int64, id string, folders []string) err
 	if err = setTeamFolders(tx, m, folders); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE team_members SET updated_at=CURRENT_TIMESTAMP WHERE member_id=?`, id)
+	if name != nil {
+		_, err = tx.Exec(`UPDATE team_members SET first_name=?,last_name=?,updated_at=CURRENT_TIMESTAMP WHERE member_id=?`, clean.FirstName, clean.LastName, id)
+	} else {
+		_, err = tx.Exec(`UPDATE team_members SET updated_at=CURRENT_TIMESTAMP WHERE member_id=?`, id)
+	}
 	if err != nil {
 		return err
 	}

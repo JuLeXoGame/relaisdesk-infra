@@ -62,6 +62,7 @@
     const allowed = teamDescendantIds(folderId);
     return list.filter(m => (m.folder_ids || []).some(fid => allowed.has(fid))).length;
   }
+  const memberFullName = m => [m?.first_name, m?.last_name].filter(Boolean).join(' ');
   function teamMembersIn(folderId) {
     let list = teamLicenseMembers();
     if (folderId) {
@@ -71,6 +72,7 @@
     const query = (byId('teamSearchInput')?.value || '').toLowerCase().trim();
     if (query) {
       list = list.filter(m => (m.email || '').toLowerCase().includes(query) ||
+        memberFullName(m).toLowerCase().includes(query) ||
         (m.license_id || '').toLowerCase().includes(query) ||
         (m.status || '').toLowerCase().includes(query));
     }
@@ -171,19 +173,28 @@
     byId('teamInvite').disabled = !license || !license.enabled || license.used >= license.capacity;
     const list = byId('teamMembers'); list.replaceChildren();
     for (const member of teamMembersIn(teamFolderId)) {
-      const row = text('article', '', 'license-card');
-      row.append(text('h3', member.email));
+      const row = text('article', '', 'license-card team-member-row');
+      const info = text('div', '', 'member-info');
+      const actions = text('div', '', 'member-actions');
       const expired = member.status === 'invited' && new Date(member.invite_expires_at) <= new Date();
-      row.append(text('p', expired ? 'Invitation expirée — vous pouvez inviter à nouveau cette adresse.' : ({ active: 'Actif', invited: 'Invitation en attente', revoked: 'Révoqué' }[member.status] || member.status)));
+      const statusKey = expired ? 'expired' : member.status;
+      const status = text('span', expired ? 'Invitation expirée' : ({ active: 'Actif', invited: 'Invitation en attente', revoked: 'Révoqué' }[member.status] || member.status), `member-status member-status-${statusKey}`);
+      if (expired) status.title = 'Vous pouvez inviter à nouveau cette adresse.';
       const names = member.folder_ids.map(id => ownerFolders.find(f => f.folder_id === id)?.name || id);
-      row.append(text('p', names.length ? `Dossiers et sous-dossiers : ${names.join(', ')}` : 'Aucun dossier autorisé'));
+      const meta = text('p', '', 'member-meta');
+      meta.append(status, text('span', names.length ? `Dossiers : ${names.join(', ')}` : 'Aucun dossier autorisé'));
+      const fullName = memberFullName(member);
+      info.append(text('h3', fullName || member.email));
+      if (fullName) info.append(text('span', member.email, 'member-email'));
+      info.append(meta);
+      row.append(info, actions);
       if (member.status !== 'revoked') {
-        row.append(button('Modifier les dossiers', () => editMember(member)));
-        if (member.status === 'invited' && !expired) row.append(button('Renvoyer', async () => {
+        actions.append(button('Modifier', () => editMember(member)));
+        if (member.status === 'invited' && !expired) actions.append(button('Renvoyer', async () => {
           await json(`/api/v1/customer/team/members/${encodeURIComponent(member.member_id)}/resend`, 'POST');
           setMessage(byId('appMessage'), 'Invitation mise en file d’envoi.');
         }));
-        row.append(button('Révoquer', async () => {
+        actions.append(button('Révoquer', async () => {
           if (!confirm(`Retirer l’accès de ${member.email} à cette équipe ? Son compte personnel sera conservé.`)) return;
           await json(`/api/v1/customer/team/members/${encodeURIComponent(member.member_id)}`, 'DELETE'); await load();
         }));
@@ -199,7 +210,17 @@
     const licenseID = byId('teamLicense').value;
     const dialog = document.createElement('dialog'); dialog.id = 'teamInviteDialog';
     const form = document.createElement('form'); form.className = 'dialog-card stack';
-    form.append(text('h2', member ? `Droits de ${member.email}` : 'Inviter un technicien'));
+    form.append(text('h2', member ? `Technicien : ${memberFullName(member) || member.email}` : 'Inviter un technicien'));
+    const names = document.createElement('div'); names.className = 'team-name-fields';
+    const nameInput = (id, labelText, value, autocomplete) => {
+      const wrap = document.createElement('div');
+      const input = document.createElement('input'); input.id = id; input.maxLength = 80; input.autocomplete = autocomplete; input.value = value || '';
+      const lab = text('label', labelText); lab.htmlFor = id; wrap.append(lab, input); names.append(wrap);
+      return input;
+    };
+    const firstName = nameInput('teamMemberFirstName', 'Prénom', member?.first_name, 'off');
+    const lastName = nameInput('teamMemberLastName', 'Nom', member?.last_name, 'off');
+    form.append(names);
     const email = document.createElement('input'); email.type = 'email'; email.required = true; email.maxLength = 254;
     email.id = 'teamInviteEmail'; email.autocomplete = 'email'; email.value = member?.email || ''; email.disabled = !!member;
     const label = text('label', 'Adresse e-mail personnelle'); label.htmlFor = email.id; form.append(label, email);
@@ -212,14 +233,15 @@
     }
     if (!choices.length) fieldset.append(text('p', 'Créez d’abord les dossiers dans Parc & Postes permanents.'));
     const message = text('p', '', 'message'); message.setAttribute('role', 'status');
-    const save = text('button', member ? 'Enregistrer les droits' : 'Envoyer l’invitation', 'button primary'); save.type = 'submit';
+    const save = text('button', member ? 'Enregistrer' : 'Envoyer l’invitation', 'button primary'); save.type = 'submit';
     form.append(fieldset, text('p', 'Sans sélection : aucun poste accessible. Maximum 100 dossiers racines.'), message, save, button('Annuler', () => dialog.close()));
     form.addEventListener('submit', async event => {
       event.preventDefault(); save.disabled = true;
       const folder_ids = [...fieldset.querySelectorAll('input:checked')].map(node => node.value);
+      const first_name = firstName.value.trim(), last_name = lastName.value.trim();
       try {
-        if (member) await json(`/api/v1/customer/team/members/${encodeURIComponent(member.member_id)}`, 'PUT', { folder_ids });
-        else await json('/api/v1/customer/team/invitations', 'POST', { license_id: licenseID, email: email.value.trim(), folder_ids });
+        if (member) await json(`/api/v1/customer/team/members/${encodeURIComponent(member.member_id)}`, 'PUT', { folder_ids, first_name, last_name });
+        else await json('/api/v1/customer/team/invitations', 'POST', { license_id: licenseID, email: email.value.trim(), first_name, last_name, folder_ids });
         dialog.close(); await load();
       } catch (err) { setMessage(message, err.message, true); } finally { save.disabled = false; }
     });
