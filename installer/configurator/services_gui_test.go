@@ -1,14 +1,20 @@
 package main
 
 import (
+	"encoding/json"
 	"image/png"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 )
 
 func servicesFixtures() map[string]*customerServiceBilling {
@@ -77,4 +83,74 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return s
+}
+
+// Clicking "Accepter les conditions" in the app must send the acceptance with
+// the version and fingerprint the API returned, then reload the tab.
+func TestServicesAcceptTermsButtonSendsRequest(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	SetLang(LangFR)
+	oldURL, oldTransport := APIURL, http.DefaultTransport
+	customerSessionMu.Lock()
+	oldToken := customerSessionToken
+	customerSessionToken = "sess-terms"
+	customerSessionMu.Unlock()
+	t.Cleanup(func() {
+		APIURL = oldURL
+		http.DefaultTransport = oldTransport
+		customerSessionMu.Lock()
+		customerSessionToken = oldToken
+		customerSessionMu.Unlock()
+	})
+	APIURL = "https://customer.invalid"
+	posted := make(chan map[string]any, 1)
+	http.DefaultTransport = fleetAPITransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/service-billing/terms/accept") && r.Header.Get("Authorization") == "Bearer sess-terms" {
+			var got map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			posted <- got
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: http.Header{}}, nil
+	})
+	nav := servicesFixtures()["pending"]
+	nav.Terms.SHA256 = "abc123"
+	reloaded := make(chan int, 1)
+	w := test.NewWindow(servicesContent(nav, 7, func(id int) { reloaded <- id }, func(int) {}))
+	defer w.Close()
+	var accept *widget.Button
+	var find func(o fyne.CanvasObject)
+	find = func(o fyne.CanvasObject) {
+		switch v := o.(type) {
+		case *widget.Button:
+			if v.Text == T("services_terms_accept_btn") {
+				accept = v
+			}
+		case *fyne.Container:
+			for _, c := range v.Objects {
+				find(c)
+			}
+		}
+	}
+	find(w.Content())
+	if accept == nil || accept.Disabled() {
+		t.Fatal("accept button missing or disabled")
+	}
+	test.Tap(accept)
+	select {
+	case got := <-posted:
+		if got["accepted"] != true || got["version"] != nav.Terms.Version || got["sha256"] != "abc123" {
+			t.Fatalf("acceptance body %v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no acceptance request sent")
+	}
+	select {
+	case id := <-reloaded:
+		if id != 7 {
+			t.Fatalf("reloaded panel %d", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("tab not reloaded after acceptance")
+	}
 }
