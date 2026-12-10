@@ -1,6 +1,6 @@
 module tests
 
-go 1.26.11
+go 1.26.12
 
 require (
 	api v0.0.0
