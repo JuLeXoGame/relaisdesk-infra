@@ -1,6 +1,6 @@
 module keygen
 
-go 1.26.11
+go 1.26.12
 
 require database v0.0.0
 
