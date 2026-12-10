@@ -489,8 +489,8 @@
                 <h3>Accepter les conditions de l’option</h3>
                 <p id="serviceTermsStatus" class="muted" role="status"></p>
                 <form id="serviceTermsForm" class="service-terms-form">
-                  <p class="service-links"><a href="../prestations/conditions-2026-09-19.html" target="_blank" rel="noopener">Lire les conditions de cette option</a> · <a href="../prestations/conditions-2026-09-19.txt" download>Conserver une copie</a></p>
-                  <label class="service-check"><input id="serviceTermsAccept" type="checkbox" required><span>Je suis habilité à engager mon entreprise et j'accepte les conditions de l'option prestations, version 2026-09-24-prestations-v2, y compris leur complément RGPD.</span></label>
+                  <p class="service-links"><a href="../prestations/conditions-2026-12-11.html" target="_blank" rel="noopener">Lire les conditions de cette option</a> · <a href="../prestations/conditions-2026-12-11.txt" download>Conserver une copie</a></p>
+                  <label class="service-check"><input id="serviceTermsAccept" type="checkbox" required><span>Je suis habilité à engager mon entreprise et j'accepte les conditions de l'option prestations, version 2026-12-11-prestations-v3, y compris leur complément RGPD.</span></label>
                   <button class="button primary" type="submit">Enregistrer mon acceptation</button>
                 </form>
               </div>
@@ -513,7 +513,7 @@
             </li>
           </ol>
           <div class="service-notes">
-            <p><strong>Forfait prépayé :</strong> règlement avant la prise en main. <strong>Tarif horaire :</strong> seules les périodes connectées sont comptées au prorata, règlement après fermeture de la prise en main.</p>
+            <p><strong>Paiement au début :</strong> le forfait est réglé avant la prise en main ; pour un tarif horaire, le client valide une empreinte bancaire (tarif × durée maximale choisie par le technicien), puis seul le temps connecté confirmé est débité à la clôture et le reste est libéré. <strong>Paiement à la fin :</strong> le lien de paiement est préparé après la prestation. Seules les périodes connectées sont comptées au prorata pour l’horaire.</p>
             <p>Vous restez responsable de l'information préalable du client, de son accord, des taxes applicables, de la facture de prestation et des remboursements. Un reçu de paiement ne remplace pas nécessairement votre facture.</p>
           </div>
         </div>
@@ -523,7 +523,9 @@
             <label for="serviceRateLabel">Intitulé de la prestation</label>
             <input id="serviceRateLabel" maxlength="160" required>
             <label for="serviceRateMode">Mode de facturation</label>
-            <select id="serviceRateMode"><option value="prepaid">Forfait prépayé</option><option value="hourly">Tarif horaire</option></select>
+            <select id="serviceRateMode"><option value="prepaid">Forfait (prix fixe)</option><option value="hourly">Tarif horaire</option></select>
+            <label for="serviceRatePayTiming">Moment du paiement</label>
+            <select id="serviceRatePayTiming"><option value="start">Au début — forfait payé ou empreinte bancaire avant la prise en main</option><option value="end">À la fin — lien de paiement après la prestation</option></select>
             <label for="serviceRateAmount">Prix total payable en euros (par heure pour l'horaire)</label>
             <input id="serviceRateAmount" inputmode="decimal" placeholder="60,00" required pattern="[0-9]+([.,][0-9]{1,2})?">
             <button class="button primary" type="submit">Ajouter le tarif</button>
@@ -840,7 +842,7 @@
   <script src="subscription-cancellation.js?v=20260912-legal-ui" defer></script>
   <script src="app.js?v=20261210-no-folder-column" defer></script>
   <script src="teams.js?v=20261210-layout" defer></script>
-  <script src="services.js?v=20261211-terms" defer></script>
+  <script src="services.js?v=20261211-paytiming" defer></script>
   <script src="../maintenance.js"></script>
 </body>
 </html>

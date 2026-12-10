@@ -1,7 +1,23 @@
 'use strict';
 (() => {
   let current = null, generation = 0;
-  const termsHash = '26ba39877c9d6a90189c1e3054eebb9ba901626fe11f412b102efb62b121a3f8';
+  const termsHash = '84c094862f7f673468bf67f06b4a8707995efa4897ec41ffba3d480a372cf21a';
+  const termsVersion = '2026-12-11-prestations-v3';
+  const stateLabels = { prepared: 'Préparée', open: 'En cours', finished: 'Clôturée', cancelled: 'Annulée' };
+  const held = work => work.mode === 'hourly' && work.pay_timing === 'start';
+  const rateTerms = rate => rate.mode === 'hourly'
+    ? (rate.pay_timing === 'end' ? '/ heure connectée — paiement à la fin' : '/ heure connectée — empreinte bancaire au début')
+    : (rate.pay_timing === 'end' ? '— forfait payé à la fin' : '— forfait payé au début');
+  function paymentLabel(work) {
+    if (work.paid) return 'Payé';
+    if (held(work)) {
+      if (work.authorized) return `Garanti : ${money(work.hold_cents / 100)} bloqués sur la carte`;
+      if (work.state === 'cancelled') return 'Empreinte libérée';
+      if (work.state === 'finished') return 'Empreinte libérée, rien à débiter';
+      return `Empreinte de ${money(work.hold_cents / 100)} en attente`;
+    }
+    return work.pay_timing === 'end' && work.state !== 'finished' ? 'Paiement à la fin' : 'Non payé';
+  }
   const node = (tag, value) => { const n = document.createElement(tag); n.textContent = value; return n; };
   const request = async (suffix = '', method = 'GET', body) => (await api(`/api/v1/customer/service-billing${suffix}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })).json();
   const report = error => setMessage(byId('serviceStatus'), error.message, true);
@@ -30,7 +46,7 @@
       byId('serviceRates').replaceChildren();
       for (const rate of next.rates) {
         const row = node('article', ''); row.className = 'license-card';
-        row.append(node('h3', rate.label), node('p', `${money(rate.cents / 100)} ${rate.mode === 'hourly' ? '/ heure connectée' : '— forfait prépayé'}${rate.active ? '' : ' (archivé)'}`));
+        row.append(node('h3', rate.label), node('p', `${money(rate.cents / 100)} ${rateTerms(rate)}${rate.active ? '' : ' (archivé)'}`));
         if (rate.active && next.available) {
           const archive = node('button', 'Archiver'); archive.type = 'button'; archive.className = 'button secondary';
           archive.addEventListener('click', async () => { archive.disabled = true; try { await request(`/rates/${encodeURIComponent(rate.id)}`, 'DELETE'); await load(); } catch (e) { report(e); archive.disabled = false; } });
@@ -41,7 +57,7 @@
       byId('serviceWork').replaceChildren();
       for (const work of next.work) {
         const row = node('article', ''); row.className = 'license-card';
-        row.append(node('h3', work.label), node('p', `${work.id} — ${work.target_id}`), node('p', `${(work.connected_ms / 60000).toFixed(2)} min confirmées — ${money(work.amount_cents / 100)} — ${work.state} — ${work.paid ? 'Payé' : 'Non payé'}`));
+        row.append(node('h3', work.label), node('p', `${work.id} — ${work.target_id}`), node('p', `${(work.connected_ms / 60000).toFixed(2)} min confirmées${held(work) ? ` sur ${Math.round(work.cap_ms / 60000)} min maximum` : ''} — ${money(work.amount_cents / 100)} — ${stateLabels[work.state] || work.state} — ${paymentLabel(work)}`));
         const action = (label, suffix) => {
           const button = node('button', label); button.type = 'button'; button.className = 'button secondary';
           button.addEventListener('click', async () => {
@@ -50,10 +66,16 @@
             try { await request(`/work/${encodeURIComponent(work.id)}/${suffix}`, 'POST', {}); await load(); } catch (e) { report(e); button.disabled = false; }
           }); row.append(button);
         };
-        if ((work.state === 'open' || work.state === 'prepared') && (work.mode === 'hourly' || work.paid)) action('Clôturer après déconnexion', 'finish');
-        if (work.state === 'prepared' && !work.paid && !work.checkout_url) action('Annuler la prestation', 'cancel');
-        if (!work.paid && next.available && ((work.mode === 'prepaid' && work.state === 'prepared') || (work.mode === 'hourly' && work.state === 'finished'))) action('Préparer le lien de paiement', 'checkout');
-        if (work.checkout_url) {
+        const live = work.state === 'open' || work.state === 'prepared';
+        const startedOK = held(work) ? work.authorized : (work.pay_timing === 'end' || work.paid);
+        if (live && startedOK) action('Clôturer après déconnexion', 'finish');
+        if (live && !work.paid && (held(work) || !work.checkout_url)) action(held(work) && (work.authorized || work.checkout_url) ? 'Annuler et libérer l’empreinte' : 'Annuler la prestation', 'cancel');
+        if (!work.paid && next.available) {
+          if (work.pay_timing === 'start' && work.state === 'prepared' && !(held(work) && work.authorized)) action(held(work) ? 'Préparer le lien d’empreinte bancaire' : 'Préparer le lien de paiement', 'checkout');
+          if (work.pay_timing !== 'start' && work.state === 'finished') action('Préparer le lien de paiement', 'checkout');
+          if (held(work) && work.state === 'finished' && work.authorized) action('Débiter le montant', 'checkout');
+        }
+        if (work.checkout_url && !work.paid && !(held(work) && (work.authorized || work.state !== 'prepared'))) {
           const u = new URL(work.checkout_url);
           if (u.protocol === 'https:' && u.host === 'checkout.stripe.com' && !u.username && !u.password) {
             const copy = node('button', 'Copier le lien pour le client'); copy.type = 'button'; copy.className = 'button secondary';
@@ -77,7 +99,7 @@
     if (!current?.terms) { setMessage(byId('serviceStatus'), 'Conditions non chargées : cliquez sur « Actualiser ».', true); return; }
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
     try {
-      if (current.terms.version !== '2026-09-24-prestations-v2' || current.terms.sha256 !== termsHash) throw new Error('Actualisez le portail pour lire les nouvelles conditions avant acceptation.');
+      if (current.terms.version !== termsVersion || current.terms.sha256 !== termsHash) throw new Error('Actualisez le portail pour lire les nouvelles conditions avant acceptation.');
       await request('/terms/accept', 'POST', { accepted: true, version: current.terms.version, sha256: current.terms.sha256 });
       await load();
     } catch (e) { report(e); } finally { button.disabled = !byId('serviceTermsAccept').checked; }
@@ -103,7 +125,7 @@
       const value = byId('serviceRateAmount').value.trim().replace(',', '.');
       if (!/^\d{1,5}(\.\d{1,2})?$/.test(value)) throw new Error('Montant invalide.');
       const [whole, decimal = ''] = value.split('.'); const cents = Number(whole) * 100 + Number(decimal.padEnd(2, '0'));
-      await request('/rates', 'POST', { label: byId('serviceRateLabel').value.trim(), mode: byId('serviceRateMode').value, cents });
+      await request('/rates', 'POST', { label: byId('serviceRateLabel').value.trim(), mode: byId('serviceRateMode').value, pay_timing: byId('serviceRatePayTiming').value, cents });
       byId('serviceRateForm').reset(); await load();
     } catch (e) { report(e); } finally { button.disabled = !current?.available; }
   });

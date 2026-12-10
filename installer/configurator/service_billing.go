@@ -22,11 +22,16 @@ import (
 )
 
 type ServiceRate struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Mode  string `json:"mode"`
-	Cents int64  `json:"cents"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Mode      string `json:"mode"`
+	Cents     int64  `json:"cents"`
+	PayTiming string `json:"pay_timing"`
 }
+
+// Held : tarif horaire garanti par une empreinte bancaire avant la connexion.
+func (r ServiceRate) Held() bool { return r.Mode == "hourly" && r.PayTiming == "start" }
+
 type ServiceWork struct {
 	ID          string `json:"id"`
 	PeerID      string `json:"peer_id"`
@@ -39,11 +44,22 @@ type ServiceWork struct {
 	ConnectedMS int64  `json:"connected_ms"`
 	AmountCents int64  `json:"amount_cents"`
 	CheckoutURL string `json:"checkout_url"`
+	PayTiming   string `json:"pay_timing"`
+	CapMS       int64  `json:"cap_ms"`
+	HoldCents   int64  `json:"hold_cents"`
+	Authorized  bool   `json:"authorized"`
+	// Décidé par l'API : forfait payé, empreinte confirmée sous son plafond,
+	// ou paiement prévu à la fin.
+	ConnectAllowed bool `json:"connect_allowed"`
 }
+
+func (w *ServiceWork) Held() bool { return w.Mode == "hourly" && w.PayTiming == "start" }
+
 type ServiceCatalog struct {
-	Enabled bool          `json:"enabled"`
-	Rates   []ServiceRate `json:"rates"`
-	Work    []ServiceWork `json:"work"`
+	Enabled    bool          `json:"enabled"`
+	Rates      []ServiceRate `json:"rates"`
+	Work       []ServiceWork `json:"work"`
+	CapMinutes []int64       `json:"cap_minutes"`
 }
 
 func serviceCatalog(token string) (*ServiceCatalog, error) {
@@ -108,8 +124,11 @@ var serviceBridges = struct {
 }{peers: map[string]*serviceBridge{}}
 
 func startServiceBridge(token, tokenFile string, w *ServiceWork) (*serviceBridge, error) {
-	if w == nil || !numericFleetTarget(w.PeerID) || tokenFile == "" || w.State == "finished" || w.State == "cancelled" || (w.Mode == "prepaid" && !w.Paid) {
+	if w == nil || !numericFleetTarget(w.PeerID) || tokenFile == "" {
 		return nil, errors.New("prestation non autorisée")
+	}
+	if !w.ConnectAllowed {
+		return nil, serviceConnectRefusal(w)
 	}
 	serviceBridges.Lock()
 	defer serviceBridges.Unlock()
@@ -169,6 +188,38 @@ func startServiceBridge(token, tokenFile string, w *ServiceWork) (*serviceBridge
 	go func() { _ = b.server.Serve(listener) }()
 	return b, nil
 }
+
+// serviceConnectRefusal explique pourquoi la prise en main est encore bloquée.
+func serviceConnectRefusal(w *ServiceWork) error {
+	switch {
+	case w.State == "finished" || w.State == "cancelled":
+		return errors.New("prestation terminée : préparez-en une nouvelle")
+	case w.Held() && w.Authorized:
+		return fmt.Errorf("plafond de %s atteint : terminez cette prestation et préparez-en une nouvelle, avec l'accord du client, pour continuer", serviceDurationLabel(w.CapMS/60000))
+	case w.Held():
+		return errors.New("empreinte bancaire non confirmée : envoyez le lien au client, attendez sa validation puis cliquez sur « Actualiser »")
+	case w.Mode == "prepaid" && w.PayTiming == "start":
+		return errors.New("forfait non payé : envoyez le lien au client, attendez la confirmation puis cliquez sur « Actualiser »")
+	}
+	return errors.New("prestation non autorisée")
+}
+
+// serviceDurationLabel affiche une durée en minutes : « 30 min », « 1 h », « 1 h 30 ».
+func serviceDurationLabel(minutes int64) string {
+	switch {
+	case minutes < 60:
+		return fmt.Sprintf("%d min", minutes)
+	case minutes%60 == 0:
+		return fmt.Sprintf("%d h", minutes/60)
+	}
+	return fmt.Sprintf("%d h %02d", minutes/60, minutes%60)
+}
+
+// serviceHoldCents reprend le calcul de l'API : tarif horaire × durée, arrondi au centime.
+func serviceHoldCents(cents, minutes int64) int64 {
+	return (cents*minutes*60000 + 1800000) / 3600000
+}
+
 func serviceBindingAlive(v serviceBinding) bool {
 	u, e := url.Parse(v.Endpoint)
 	if e != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/meter" || u.User != nil {

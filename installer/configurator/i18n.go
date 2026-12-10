@@ -1415,6 +1415,58 @@ var messages = map[string]map[Lang]string{
 		LangFR: "Annuler",
 		LangEN: "Cancel",
 	},
+	"services_rate_timing_label": {
+		LangFR: "Moment du paiement",
+		LangEN: "When the client pays",
+	},
+	"services_timing_start_opt": {
+		LangFR: "Au début (forfait payé ou empreinte bancaire)",
+		LangEN: "At the start (paid upfront or card hold)",
+	},
+	"services_timing_end_opt": {
+		LangFR: "À la fin (lien de paiement après la prestation)",
+		LangEN: "At the end (payment link after the job)",
+	},
+	"services_timing_start": {
+		LangFR: "payé au début",
+		LangEN: "paid first",
+	},
+	"services_timing_hold": {
+		LangFR: "empreinte au début",
+		LangEN: "card hold first",
+	},
+	"services_timing_end": {
+		LangFR: "payé à la fin",
+		LangEN: "paid at the end",
+	},
+	"services_hold_pending": {
+		LangFR: "empreinte en attente",
+		LangEN: "card hold pending",
+	},
+	"services_hold_ok": {
+		LangFR: "garanti %s",
+		LangEN: "secured %s",
+	},
+	"services_hold_released": {
+		LangFR: "empreinte libérée",
+		LangEN: "hold released",
+	},
+	"services_due_end": {
+		LangFR: "paiement à la fin",
+		LangEN: "payment at the end",
+	},
+	"services_capture_btn": {
+		LangFR: "Débiter le montant",
+		LangEN: "Charge the amount",
+	},
+	"services_hold_checkout_btn": {
+		LangFR: "Préparer l'empreinte",
+		LangEN: "Prepare card hold",
+	},
+	"services_release_btn": {
+		LangFR: "Annuler et libérer",
+		LangEN: "Cancel and release",
+	},
 	"fleet_tree_title": {
 		LangFR: "Dossiers",
 		LangEN: "Folders",

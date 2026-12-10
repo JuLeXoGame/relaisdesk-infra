@@ -60,7 +60,7 @@ func serviceTestCall(h http.Handler, method, path, token, body string) *httptest
 }
 func TestServiceAPIIsolationAndDisabled(t *testing.T) {
 	db, lic, token, c := serviceTestFixture(t)
-	rate, e := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Help", Mode: "hourly", Cents: 6000})
+	rate, e := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Help", Mode: "hourly", Cents: 6000, PayTiming: "end"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -157,7 +157,7 @@ func TestServiceOwnerTermsGateAndExpiredAccess(t *testing.T) {
 func TestServiceCheckoutAndWebhook(t *testing.T) {
 	db, lic, _, c := serviceTestFixture(t)
 	rate, _ := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Assistance", Mode: "prepaid", Cents: 6000})
-	work, e := dbpkg.CreateServiceWork(db, lic.CustomerID, lic.LicenseID, "", "device", "DEV-TEST-1234", "123456789", rate.ID)
+	work, e := dbpkg.CreateServiceWork(db, lic.CustomerID, lic.LicenseID, "", "device", "DEV-TEST-1234", "123456789", rate.ID, 0)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -165,6 +165,7 @@ func TestServiceCheckoutAndWebhook(t *testing.T) {
 	defer func() { serviceHTTPClient = old }()
 	created := 0
 	amount := int64(6000)
+	paid := false
 	serviceHTTPClient = &http.Client{Transport: serviceTransport(func(r *http.Request) (*http.Response, error) {
 		body := ""
 		if strings.HasPrefix(r.URL.Path, "/v1/accounts/") {
@@ -180,7 +181,11 @@ func TestServiceCheckoutAndWebhook(t *testing.T) {
 					t.Fatal("incorrect charge")
 				}
 			}
-			body = fmt.Sprintf(`{"id":"cs_fixture","url":"https://checkout.stripe.com/c/pay/cs_fixture#fidanagsdXNwJ2JnYGNhcXAnKSdic3l%%2Fd3BjYHgl","status":"complete","payment_status":"paid","mode":"payment","currency":"eur","amount_total":%d,"client_reference_id":%q,"livemode":false}`, amount, work.ID)
+			status, payment := "open", "unpaid"
+			if paid {
+				status, payment = "complete", "paid"
+			}
+			body = fmt.Sprintf(`{"id":"cs_fixture","url":"https://checkout.stripe.com/c/pay/cs_fixture#fidanagsdXNwJ2JnYGNhcXAnKSdic3l%%2Fd3BjYHgl","status":%q,"payment_status":%q,"mode":"payment","currency":"eur","amount_total":%d,"client_reference_id":%q,"livemode":false}`, status, payment, amount, work.ID)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}
@@ -193,6 +198,10 @@ func TestServiceCheckoutAndWebhook(t *testing.T) {
 	if created != 1 {
 		t.Fatal("double session")
 	}
+	if fresh, _ := dbpkg.GetServiceWork(db, work.ID); fresh.Paid {
+		t.Fatal("unpaid session settled")
+	}
+	paid = true
 	webhook := ServiceStripeWebhookHandler(db, c)
 	call := func(account, signature string) *httptest.ResponseRecorder {
 		raw := fmt.Sprintf(`{"type":"checkout.session.completed","account":%q,"livemode":false,"data":{"object":{"id":"cs_fixture"}}}`, account)
@@ -265,7 +274,7 @@ func TestServiceTeamFolderAndOwnerAuthorization(t *testing.T) {
 	if _, err = db.Exec(`UPDATE devices SET enrollment_version=2,peer_auth_version=1,rustdesk_id='123456789',folder_id=? WHERE device_id=?`, folder.FolderID, d.DeviceID); err != nil {
 		t.Fatal(err)
 	}
-	rate, err := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Hourly", Mode: "hourly", Cents: 6000})
+	rate, err := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Hourly", Mode: "hourly", Cents: 6000, PayTiming: "end"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,5 +381,245 @@ func TestServiceOnboardingAutoResetAfterAbandon(t *testing.T) {
 	}
 	if setupStarted <= old {
 		t.Fatalf("setup_started not refreshed: %d", setupStarted)
+	}
+}
+
+// fakeStripeHold simulates the Stripe objects of a card hold on the
+// merchant account: one Checkout session and its manual-capture intent.
+type fakeStripeHold struct {
+	t                     *testing.T
+	work                  *dbpkg.ServiceWork
+	sessionStatus         string
+	intentStatus          string
+	capturable, received  int64
+	captures, cancels     int
+	expires, sessionsMade int
+	lastCapture, lastForm string
+}
+
+func (f *fakeStripeHold) serve(r *http.Request) (*http.Response, error) {
+	body := ""
+	if strings.HasPrefix(r.URL.Path, "/v1/accounts/") {
+		body = `{"id":"acct_merchant","charges_enabled":true,"payouts_enabled":true,"details_submitted":true}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	}
+	if r.Header.Get("Stripe-Account") != "acct_merchant" {
+		f.t.Fatal("hold not on the merchant account")
+	}
+	intent := func() string {
+		return fmt.Sprintf(`{"id":"pi_hold","status":%q,"currency":"eur","capture_method":"manual","amount_capturable":%d,"amount_received":%d,"livemode":false}`, f.intentStatus, f.capturable, f.received)
+	}
+	session := func(expanded bool) string {
+		pi := `null`
+		if f.intentStatus != "" {
+			pi = `"pi_hold"`
+			if expanded {
+				pi = intent()
+			}
+		}
+		return fmt.Sprintf(`{"id":"cs_hold","url":"https://checkout.stripe.com/c/pay/cs_hold","status":%q,"payment_status":"unpaid","mode":"payment","currency":"eur","amount_total":%d,"client_reference_id":%q,"payment_intent":%s,"livemode":false}`, f.sessionStatus, f.work.HoldCents, f.work.ID, pi)
+	}
+	r.ParseForm()
+	switch {
+	case r.Method == "POST" && r.URL.Path == "/v1/checkout/sessions":
+		f.sessionsMade++
+		f.lastForm = r.Form.Encode()
+		if r.Form.Get("payment_intent_data[capture_method]") != "manual" || r.Form.Get("line_items[0][price_data][unit_amount]") != fmt.Sprint(f.work.HoldCents) {
+			f.t.Fatalf("hold not requested as a manual capture of the ceiling: %s", f.lastForm)
+		}
+		f.sessionStatus = "open"
+		body = session(false)
+	case r.Method == "GET" && r.URL.Path == "/v1/checkout/sessions/cs_hold":
+		body = session(r.URL.Query().Get("expand[]") == "payment_intent")
+	case r.Method == "POST" && r.URL.Path == "/v1/checkout/sessions/cs_hold/expire":
+		f.expires++
+		f.sessionStatus = "expired"
+		body = session(false)
+	case r.Method == "GET" && r.URL.Path == "/v1/payment_intents/pi_hold":
+		body = intent()
+	case r.Method == "POST" && r.URL.Path == "/v1/payment_intents/pi_hold/capture":
+		f.captures++
+		f.lastCapture = r.Form.Get("amount_to_capture")
+		var amount int64
+		fmt.Sscan(f.lastCapture, &amount)
+		if f.intentStatus != "requires_capture" || amount > f.capturable || r.Header.Get("Idempotency-Key") == "" {
+			return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"bad capture"}}`)), Header: make(http.Header)}, nil
+		}
+		f.intentStatus, f.received, f.capturable = "succeeded", amount, 0
+		body = intent()
+	case r.Method == "POST" && r.URL.Path == "/v1/payment_intents/pi_hold/cancel":
+		f.cancels++
+		f.intentStatus, f.capturable = "canceled", 0
+		body = intent()
+	default:
+		f.t.Fatalf("unexpected Stripe call %s %s", r.Method, r.URL.String())
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+}
+
+func heldWork(t *testing.T, cents, capMinutes int64) (*sql.DB, *dbpkg.ServiceWork, *fakeStripeHold, *config.Config, func()) {
+	t.Helper()
+	db, lic, _, c := serviceTestFixture(t)
+	rate, e := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Assistance", Mode: "hourly", Cents: cents, PayTiming: "start"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	work, e := dbpkg.CreateServiceWork(db, lic.CustomerID, lic.LicenseID, "", "device", "DEV-TEST-1234", "123456789", rate.ID, capMinutes)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := &fakeStripeHold{t: t, work: work}
+	old := serviceHTTPClient
+	serviceHTTPClient = &http.Client{Transport: serviceTransport(f.serve)}
+	return db, work, f, c, func() { serviceHTTPClient = old }
+}
+
+// The client completes Checkout: Stripe holds the ceiling on the card.
+func (f *fakeStripeHold) authorize() {
+	f.sessionStatus, f.intentStatus, f.capturable = "complete", "requires_capture", f.work.HoldCents
+}
+
+func TestServiceCardHoldCapturesOnlyTheConfirmedTime(t *testing.T) {
+	db, work, f, c, restore := heldWork(t, 6000, 60)
+	defer restore()
+	if work.HoldCents != 6000 || work.ConnectAllowed {
+		t.Fatalf("unexpected hold: %+v", work)
+	}
+	if _, e := serviceWorkAction(db, c, work, "checkout"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := serviceWorkAction(db, c, work, "checkout"); e != nil || f.sessionsMade != 1 {
+		t.Fatal("second hold created", e, f.sessionsMade)
+	}
+	if !strings.Contains(f.lastForm, "Empreinte+bancaire") {
+		t.Fatal("the client is not told that the amount is only held:", f.lastForm)
+	}
+	// Webhook for a session completed without a hold yet: nothing recorded.
+	webhook := ServiceStripeWebhookHandler(db, c)
+	call := func() *httptest.ResponseRecorder {
+		raw := `{"type":"checkout.session.completed","account":"acct_merchant","livemode":false,"data":{"object":{"id":"cs_hold"}}}`
+		at := fmt.Sprint(time.Now().Unix())
+		mac := hmac.New(sha256.New, []byte(c.StripeConnectWebhookSecret))
+		mac.Write([]byte(at + "." + raw))
+		r := httptest.NewRequest("POST", "/api/v1/stripe/connect-webhook", strings.NewReader(raw))
+		r.Header.Set("Stripe-Signature", "t="+at+",v1="+hex.EncodeToString(mac.Sum(nil)))
+		res := httptest.NewRecorder()
+		webhook(res, r)
+		return res
+	}
+	if res := call(); res.Code != 200 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if v, _ := dbpkg.GetServiceWork(db, work.ID); v.Authorized {
+		t.Fatal("hold recorded before Stripe confirmed it")
+	}
+	f.authorize()
+	if res := call(); res.Code != 200 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	v, _ := dbpkg.GetServiceWork(db, work.ID)
+	if !v.Authorized || !v.ConnectAllowed {
+		t.Fatalf("confirmed hold not recorded: %+v", v)
+	}
+	// 15 minutes of confirmed connection at 60 EUR/h: 15 EUR captured.
+	db.Exec(`UPDATE service_work SET state='open',connected_ms=900000 WHERE id=?`, work.ID)
+	v, e := serviceWorkAction(db, c, v, "finish")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !v.Paid || v.AmountCents != 1500 || f.lastCapture != "1500" || f.captures != 1 {
+		t.Fatalf("capture wrong: %+v captured=%s", v, f.lastCapture)
+	}
+	if v, e = serviceWorkAction(db, c, v, "finish"); e != nil || f.captures != 1 {
+		t.Fatal("captured twice", e)
+	}
+}
+
+func TestServiceCardHoldCaptureFailureCanBeRetried(t *testing.T) {
+	db, work, f, c, restore := heldWork(t, 6000, 60)
+	defer restore()
+	serviceWorkAction(db, c, work, "checkout")
+	f.authorize()
+	serviceWorkAction(db, c, work, "checkout")
+	db.Exec(`UPDATE service_work SET state='open',connected_ms=600000 WHERE id=?`, work.ID)
+	f.intentStatus = "processing"
+	if _, e := serviceWorkAction(db, c, work, "finish"); e == nil || !strings.Contains(e.Error(), "Débiter le montant") {
+		t.Fatal("capture failure not reported", e)
+	}
+	v, _ := dbpkg.GetServiceWork(db, work.ID)
+	if v.State != "finished" || v.Paid || !v.Authorized {
+		t.Fatalf("work lost after capture failure: %+v", v)
+	}
+	f.intentStatus = "requires_capture"
+	if v, e := serviceWorkAction(db, c, v, "checkout"); e != nil || !v.Paid || f.lastCapture != "1000" {
+		t.Fatalf("retry did not capture: %+v %v", v, e)
+	}
+}
+
+func TestServiceCardHoldReleasedWhenCancelledOrTooSmall(t *testing.T) {
+	// Cancelled before the client paid: the link is closed.
+	db, work, f, c, restore := heldWork(t, 6000, 60)
+	serviceWorkAction(db, c, work, "checkout")
+	v, e := serviceWorkAction(db, c, work, "cancel")
+	if e != nil || v.State != "cancelled" || f.expires != 1 {
+		t.Fatalf("open link not closed on cancel: %+v %v", v, e)
+	}
+	restore()
+
+	// Cancelled after the hold: the hold is released, nothing captured.
+	db, work, f, c, restore = heldWork(t, 6000, 60)
+	serviceWorkAction(db, c, work, "checkout")
+	f.authorize()
+	db.Exec(`UPDATE service_work SET state='open',connected_ms=600000 WHERE id=?`, work.ID)
+	v, e = serviceWorkAction(db, c, work, "cancel")
+	if e != nil || v.State != "cancelled" || f.cancels != 1 || f.captures != 0 || v.Paid {
+		t.Fatalf("hold not released on cancel: %+v %v", v, e)
+	}
+	restore()
+
+	// Finished under the 0.50 EUR minimum: released instead of captured.
+	db, work, f, c, restore = heldWork(t, 6000, 60)
+	defer restore()
+	serviceWorkAction(db, c, work, "checkout")
+	f.authorize()
+	serviceWorkAction(db, c, work, "checkout")
+	db.Exec(`UPDATE service_work SET state='open',connected_ms=20000 WHERE id=?`, work.ID)
+	v, e = serviceWorkAction(db, c, work, "finish")
+	if e != nil || v.Paid || v.Authorized || f.cancels != 1 || f.captures != 0 || v.AmountCents != 33 {
+		t.Fatalf("small amount not released: %+v %v", v, e)
+	}
+}
+
+func TestServiceTechnicianChoosesTheCeiling(t *testing.T) {
+	db, lic, token, c := serviceTestFixture(t)
+	d, err := dbpkg.CreatePermanentEnrollment(db, lic.CustomerID, lic.LicenseID, "Poste", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`UPDATE devices SET enrollment_version=2,peer_auth_version=1,rustdesk_id='123456789' WHERE device_id=?`, d.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	rate, err := dbpkg.CreateServiceRate(db, lic.CustomerID, dbpkg.ServiceRate{Label: "Hourly", Mode: "hourly", Cents: 6000})
+	if err != nil || rate.PayTiming != "start" {
+		t.Fatal("hourly rates must default to a card hold", err)
+	}
+	h := middleware.TechnicianAuth(db)(TechnicianServiceBillingHandler(db, c))
+	body := func(capMinutes int) string {
+		return fmt.Sprintf(`{"rate_id":%q,"target_kind":"device","target_id":%q,"client_agreed":true,"cap_minutes":%d}`, rate.ID, d.DeviceID, capMinutes)
+	}
+	if res := serviceTestCall(h, "POST", "/api/v1/technician/service-billing", token, body(45)); res.Code != 409 {
+		t.Fatal("unsupported ceiling accepted", res.Code)
+	}
+	res := serviceTestCall(h, "POST", "/api/v1/technician/service-billing", token, body(120))
+	if res.Code != 201 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	var w dbpkg.ServiceWork
+	json.Unmarshal(res.Body.Bytes(), &w)
+	if w.HoldCents != 12000 || w.CapMS != 7200000 || w.PayTiming != "start" || w.ConnectAllowed {
+		t.Fatalf("unexpected hold: %+v", w)
+	}
+	if res = serviceTestCall(h, "GET", "/api/v1/technician/service-billing", token, ""); !strings.Contains(res.Body.String(), `"cap_minutes":[30,60,90,120,180,240,480]`) || !strings.Contains(res.Body.String(), `"pay_timing":"start"`) {
+		t.Fatal("catalog misses the payment timing or the ceilings", res.Body.String())
 	}
 }

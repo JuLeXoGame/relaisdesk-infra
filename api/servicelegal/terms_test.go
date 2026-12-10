@@ -8,7 +8,7 @@ import (
 )
 
 func TestPublishedServiceTermsMatchAcceptedDocument(t *testing.T) {
-	b, err := os.ReadFile("../../relaisdesk/prestations/conditions-2026-09-19.txt")
+	b, err := os.ReadFile("../../relaisdesk/prestations/conditions-2026-12-11.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

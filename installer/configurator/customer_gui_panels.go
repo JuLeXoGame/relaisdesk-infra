@@ -1071,6 +1071,8 @@ func openServiceRateDialog(panelID int, relaunch func(int)) {
 	labelEntry.SetPlaceHolder(T("services_rate_label_placeholder"))
 	modeSelect := widget.NewSelect([]string{T("services_rate_prepaid"), T("services_rate_hourly")}, nil)
 	modeSelect.SetSelected(T("services_rate_prepaid"))
+	timingSelect := widget.NewSelect([]string{T("services_timing_start_opt"), T("services_timing_end_opt")}, nil)
+	timingSelect.SetSelected(T("services_timing_start_opt"))
 	amountEntry := widget.NewEntry()
 	amountEntry.SetPlaceHolder("25.00")
 	content := container.NewVBox(
@@ -1078,6 +1080,8 @@ func openServiceRateDialog(panelID int, relaunch func(int)) {
 		labelEntry,
 		widget.NewLabel(T("services_rate_mode_label")),
 		modeSelect,
+		widget.NewLabel(T("services_rate_timing_label")),
+		timingSelect,
 		widget.NewLabel(T("services_rate_amount_label")),
 		amountEntry,
 	)
@@ -1093,13 +1097,17 @@ func openServiceRateDialog(panelID int, relaunch func(int)) {
 		if modeSelect.Selected == T("services_rate_hourly") {
 			mode = "hourly"
 		}
+		payTiming := "start"
+		if timingSelect.Selected == T("services_timing_end_opt") {
+			payTiming = "end"
+		}
 		var euros float64
 		if _, err := fmt.Sscanf(strings.ReplaceAll(strings.TrimSpace(amountEntry.Text), ",", "."), "%f", &euros); err != nil || euros <= 0 {
 			dialog.ShowError(fmt.Errorf("%s", T("services_rate_amount_invalid")), mainWindow)
 			return
 		}
 		go func() {
-			_, err := createCustomerServiceRate(getCustomerSessionToken(), label, mode, int64(euros*100+0.5))
+			_, err := createCustomerServiceRate(getCustomerSessionToken(), label, mode, payTiming, int64(euros*100+0.5))
 			fyne.Do(func() {
 				if err != nil {
 					if isCustomerSessionExpired(err) {

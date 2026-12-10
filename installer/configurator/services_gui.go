@@ -270,6 +270,7 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 		if rate.Mode == "hourly" {
 			price += " " + T("services_rate_hourly")
 		}
+		timing, timingColor := servicesRateTiming(rate.Mode, rate.PayTiming)
 		delBtn := servicesSmallButton(T("services_rate_delete_btn"), theme.DeleteIcon(), false, func() {
 			dialog.ShowConfirm(T("services_rate_delete_btn"), TF("services_rate_delete_confirm", rate.Label), func(ok bool) {
 				if !ok {
@@ -289,7 +290,7 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 				}()
 			}, mainWindow)
 		})
-		rateCards = append(rateCards, servicesRateCard(rate.Label, unit, modeColor, price, delBtn))
+		rateCards = append(rateCards, servicesRateCard(rate.Label, unit, modeColor, timing, timingColor, price, delBtn))
 	}
 	if len(rateCards) > 0 {
 		ratesList = container.NewGridWrap(fyne.NewSize(servicesRateCardWidth, servicesRateCardHeight), rateCards...)
@@ -313,38 +314,30 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 		stateText, stateColor := servicesWorkState(work.State)
 		badges := container.NewHBox(servicesPill(stateText, stateColor))
 		if work.State != "cancelled" {
-			if work.Paid {
-				badges.Add(servicesPill(T("services_paid"), servicesGreen))
-			} else {
-				badges.Add(servicesPill(T("services_unpaid"), servicesOrange))
-			}
+			payText, payColor := servicesPaymentBadge(work)
+			badges.Add(servicesPill(payText, payColor))
 		}
 		actions := container.NewHBox()
-		canCheckout := !work.Paid && nav.Available && ((work.Mode == "prepaid" && work.State == "prepared") || (work.Mode == "hourly" && work.State == "finished"))
-		if work.CheckoutURL != "" {
-			link := work.CheckoutURL
-			actions.Add(servicesSmallButton(T("services_open_link_btn"), theme.ComputerIcon(), true, func() {
-				_ = openBrowserCrossPlatform(link)
-			}))
-			actions.Add(servicesSmallButton(T("services_copy_link_btn"), theme.ContentCopyIcon(), false, func() {
-				fyneApp.Clipboard().SetContent(link)
-			}))
-		} else if canCheckout {
-			actions.Add(servicesSmallButton(T("services_checkout_btn"), theme.MailSendIcon(), true, func() {
-				serviceWorkAction(work.ID, "checkout", panelID, relaunch)
-			}))
-		}
-		if !work.Paid && work.CheckoutURL == "" && work.State != "cancelled" {
-			if work.Mode == "hourly" && work.State != "finished" {
-				actions.Add(servicesSmallButton(T("services_finish_btn"), theme.MediaStopIcon(), false, func() {
-					serviceWorkAction(work.ID, "finish", panelID, relaunch)
+		for _, a := range servicesWorkActions(work, nav.Available) {
+			act := a
+			switch act.kind {
+			case "open":
+				actions.Add(servicesSmallButton(T("services_open_link_btn"), theme.ComputerIcon(), true, func() {
+					_ = openBrowserCrossPlatform(work.CheckoutURL)
 				}))
-				actions.Add(servicesSmallButton(T("services_cancel_btn"), theme.CancelIcon(), false, func() {
-					serviceWorkAction(work.ID, "cancel", panelID, relaunch)
+				actions.Add(servicesSmallButton(T("services_copy_link_btn"), theme.ContentCopyIcon(), false, func() {
+					fyneApp.Clipboard().SetContent(work.CheckoutURL)
 				}))
-			} else if work.State == "prepared" {
-				actions.Add(servicesSmallButton(T("services_cancel_btn"), theme.CancelIcon(), false, func() {
-					serviceWorkAction(work.ID, "cancel", panelID, relaunch)
+			default:
+				icon := theme.CancelIcon()
+				switch act.action {
+				case "checkout":
+					icon = theme.MailSendIcon()
+				case "finish":
+					icon = theme.MediaStopIcon()
+				}
+				actions.Add(servicesSmallButton(T(act.label), icon, act.action == "checkout", func() {
+					serviceWorkAction(work.ID, act.action, panelID, relaunch)
 				}))
 			}
 		}
@@ -372,15 +365,87 @@ const (
 	servicesRateCardHeight = 132
 )
 
-// servicesRateCard est une carte du catalogue : intitulé, mode, prix, suppression.
-func servicesRateCard(label, unit string, modeColor color.NRGBA, price string, delBtn *widget.Button) fyne.CanvasObject {
+// servicesRateTiming décrit le moment du paiement d'un tarif.
+func servicesRateTiming(mode, payTiming string) (string, color.NRGBA) {
+	switch {
+	case payTiming == "end":
+		return T("services_timing_end"), servicesSlate
+	case mode == "hourly":
+		return T("services_timing_hold"), servicesGreen
+	}
+	return T("services_timing_start"), servicesGreen
+}
+
+// servicesPaymentBadge résume l'état du paiement d'une prestation.
+func servicesPaymentBadge(work customerServiceWork) (string, color.NRGBA) {
+	switch {
+	case work.Paid:
+		return T("services_paid"), servicesGreen
+	case work.held() && work.Authorized:
+		return TF("services_hold_ok", formatEUR(float64(work.HoldCents)/100)), servicesGreen
+	case work.held() && work.State == "finished":
+		return T("services_hold_released"), servicesSlate
+	case work.held():
+		return T("services_hold_pending"), servicesOrange
+	case work.PayTiming == "end" && work.State != "finished":
+		return T("services_due_end"), servicesBlue
+	}
+	return T("services_unpaid"), servicesOrange
+}
+
+type servicesWorkButton struct{ kind, action, label string }
+
+// servicesWorkActions liste les actions possibles sur une prestation, selon
+// son mode, le moment du paiement et l'état de l'empreinte (comme le site).
+func servicesWorkActions(work customerServiceWork, available bool) []servicesWorkButton {
+	var out []servicesWorkButton
+	held := work.held()
+	live := work.State == "prepared" || work.State == "open"
+	if work.CheckoutURL != "" && !work.Paid && !(held && (work.Authorized || work.State != "prepared")) && work.State != "cancelled" {
+		out = append(out, servicesWorkButton{kind: "open"})
+	}
+	if !work.Paid && available && work.CheckoutURL == "" {
+		if work.PayTiming == "start" && work.State == "prepared" && !(held && work.Authorized) {
+			label := "services_checkout_btn"
+			if held {
+				label = "services_hold_checkout_btn"
+			}
+			out = append(out, servicesWorkButton{action: "checkout", label: label})
+		}
+		if work.PayTiming != "start" && work.State == "finished" {
+			out = append(out, servicesWorkButton{action: "checkout", label: "services_checkout_btn"})
+		}
+	}
+	if !work.Paid && available && held && work.State == "finished" && work.Authorized {
+		out = append(out, servicesWorkButton{action: "checkout", label: "services_capture_btn"})
+	}
+	started := work.PayTiming == "end" || work.Paid
+	if held {
+		started = work.Authorized
+	}
+	if live && started {
+		out = append(out, servicesWorkButton{action: "finish", label: "services_finish_btn"})
+	}
+	if live && !work.Paid && (held || work.CheckoutURL == "") {
+		label := "services_cancel_btn"
+		if held && (work.Authorized || work.CheckoutURL != "") {
+			label = "services_release_btn"
+		}
+		out = append(out, servicesWorkButton{action: "cancel", label: label})
+	}
+	return out
+}
+
+// servicesRateCard est une carte du catalogue : intitulé, mode, moment du
+// paiement, prix, suppression.
+func servicesRateCard(label, unit string, modeColor color.NRGBA, timing string, timingColor color.NRGBA, price string, delBtn *widget.Button) fyne.CanvasObject {
 	name := servicesTitle(label)
 	name.Truncation = fyne.TextTruncateEllipsis
 	amount := canvas.NewText(price, color.White)
 	amount.TextSize = theme.TextSize() + 6
 	amount.TextStyle = fyne.TextStyle{Bold: true}
 	body := container.NewBorder(
-		container.NewVBox(name, container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), 0), container.NewHBox(servicesPill(unit, modeColor)))),
+		container.NewVBox(name, container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), 0), container.NewHBox(servicesPill(unit, modeColor), servicesPill(timing, timingColor)))),
 		container.NewHBox(layout.NewSpacer(), delBtn),
 		nil, nil,
 		container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), 0), amount),

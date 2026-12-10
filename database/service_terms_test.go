@@ -54,7 +54,7 @@ func TestServiceRetention(t *testing.T) {
 		if e = db.QueryRow(`SELECT id FROM service_rates LIMIT 1`).Scan(&rate); e != nil {
 			t.Fatal(e)
 		}
-		draft, e := CreateServiceWork(db, w.CustomerID, w.LicenseID, "", "device", "DEV-TEST-1234", "123456789", rate)
+		draft, e := CreateServiceWork(db, w.CustomerID, w.LicenseID, "", "device", "DEV-TEST-1234", "123456789", rate, 0)
 		if e != nil {
 			t.Fatal(e)
 		}

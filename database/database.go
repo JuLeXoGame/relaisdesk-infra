@@ -101,6 +101,10 @@ func InitDatabase(dbPath string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("service billing migration: %w", err)
 	}
+	if err := migrateServicePayTiming(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("service payment timing migration: %w", err)
+	}
 
 	// Indexes that reference columns added by applyMigrations must be created
 	// only after legacy databases have received those columns.
