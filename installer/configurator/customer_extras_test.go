@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -32,7 +33,7 @@ func mockCustomerAPI(t *testing.T, routes map[string]string) {
 func TestCustomerTeamFlow(t *testing.T) {
 	mockCustomerAPI(t, map[string]string{
 		"GET /api/v1/customer/team": `{"licenses":[{"license_id":"LIC-1","plan":"pro","capacity":3,"used":1,"enabled":true}],` +
-			`"members":[{"member_id":"MBR-1","license_id":"LIC-1","email":"tech@x.fr","status":"active","folder_ids":["FLD-1"]}],` +
+			`"members":[{"member_id":"MBR-1","license_id":"LIC-1","email":"tech@x.fr","first_name":"Ada","last_name":"Lovelace","status":"active","folder_ids":["FLD-1"]}],` +
 			`"memberships":[]}`,
 		"POST /api/v1/customer/team/invitations":          `201:{"message":"Invitation mise en file d'envoi."}`,
 		"POST /api/v1/customer/team/members/MBR-1/resend": `{"success":true}`,
@@ -43,21 +44,52 @@ func TestCustomerTeamFlow(t *testing.T) {
 	if err != nil || len(team.Licenses) != 1 || len(team.Members) != 1 || len(team.Memberships) != 0 {
 		t.Fatalf("équipe: %+v %v", team, err)
 	}
-	if team.Licenses[0].Capacity != 3 || team.Members[0].Email != "tech@x.fr" {
+	if team.Licenses[0].Capacity != 3 || team.Members[0].Email != "tech@x.fr" || team.Members[0].displayName() != "Ada Lovelace" {
 		t.Fatalf("contenu équipe: %+v", team)
 	}
-	msg, err := inviteTeamMember("sess-9", "LIC-1", "n@x.fr", []string{"FLD-1"})
+	msg, err := inviteTeamMember("sess-9", "LIC-1", "n@x.fr", " Grace ", "Hopper", []string{"FLD-1"})
 	if err != nil || msg == "" {
 		t.Fatal("invitation", msg, err)
 	}
 	if err := resendTeamInvitation("sess-9", "MBR-1"); err != nil {
 		t.Fatal("renvoi", err)
 	}
-	if err := updateTeamMemberFolders("sess-9", "MBR-1", []string{}); err != nil {
+	if err := updateTeamMember("sess-9", "MBR-1", "Ada", "", []string{}); err != nil {
 		t.Fatal("dossiers", err)
 	}
 	if err := revokeTeamMember("sess-9", "MBR-1"); err != nil {
 		t.Fatal("révocation", err)
+	}
+}
+
+// The app must send first_name and last_name (trimmed) when inviting and
+// when editing a technician, like the website does.
+func TestTeamMemberNamesAreSent(t *testing.T) {
+	oldURL, oldTransport := APIURL, http.DefaultTransport
+	t.Cleanup(func() { APIURL = oldURL; http.DefaultTransport = oldTransport })
+	APIURL = "https://customer.invalid"
+	bodies := map[string]map[string]any{}
+	http.DefaultTransport = fleetAPITransport(func(r *http.Request) (*http.Response, error) {
+		var got map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		bodies[r.Method] = got
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"message":"ok"}`)), Header: http.Header{}}, nil
+	})
+	if _, err := inviteTeamMember("sess-9", "LIC-1", "n@x.fr", " Grace ", "Hopper", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateTeamMember("sess-9", "MBR-1", "Ada", "", []string{"F"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := bodies["POST"]; b["first_name"] != "Grace" || b["last_name"] != "Hopper" || b["email"] != "n@x.fr" {
+		t.Fatalf("invitation body %v", b)
+	}
+	if b := bodies["PUT"]; b["first_name"] != "Ada" || b["last_name"] != "" || b["folder_ids"] == nil {
+		t.Fatalf("update body %v", b)
+	}
+	m := customerTeamMember{Email: "x@y.fr"}
+	if m.displayName() != "x@y.fr" || m.fullName() != "" {
+		t.Fatal("member without name must show its e-mail")
 	}
 }
 

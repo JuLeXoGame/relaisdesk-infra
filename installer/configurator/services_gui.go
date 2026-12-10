@@ -255,15 +255,11 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 	if !configurable {
 		addRateBtn.Disable()
 	}
-	ratesList := container.NewVBox()
-	if len(nav.Rates) == 0 {
-		ratesList.Add(servicesWrapText(T("services_no_rates")))
-	}
-	for i, r := range nav.Rates {
+	// Grille de cartes : autant de colonnes que la largeur le permet.
+	var ratesList fyne.CanvasObject = servicesWrapText(T("services_no_rates"))
+	rateCards := []fyne.CanvasObject{}
+	for _, r := range nav.Rates {
 		rate := r
-		if i > 0 {
-			ratesList.Add(widget.NewSeparator())
-		}
 		unit := T("services_rate_prepaid")
 		modeColor := servicesBlue
 		if rate.Mode == "hourly" {
@@ -293,10 +289,10 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 				}()
 			}, mainWindow)
 		})
-		ratesList.Add(container.NewBorder(nil, nil,
-			container.NewHBox(servicesTitle(rate.Label), container.NewCenter(servicesPill(unit, modeColor))),
-			container.NewHBox(servicesTitle(price), delBtn),
-		))
+		rateCards = append(rateCards, servicesRateCard(rate.Label, unit, modeColor, price, delBtn))
+	}
+	if len(rateCards) > 0 {
+		ratesList = container.NewGridWrap(fyne.NewSize(servicesRateCardWidth, servicesRateCardHeight), rateCards...)
 	}
 	ratesCard := createCardBox(container.NewVBox(
 		container.NewBorder(nil, nil, servicesTitle(T("services_rates_title")), addRateBtn),
@@ -369,6 +365,27 @@ func servicesContent(nav *customerServiceBilling, panelID int, relaunch func(int
 	), customerCardBorder, customerCardFill)
 
 	return container.NewVBox(setupCard, ratesCard, workCard)
+}
+
+const (
+	servicesRateCardWidth  = 250
+	servicesRateCardHeight = 132
+)
+
+// servicesRateCard est une carte du catalogue : intitulé, mode, prix, suppression.
+func servicesRateCard(label, unit string, modeColor color.NRGBA, price string, delBtn *widget.Button) fyne.CanvasObject {
+	name := servicesTitle(label)
+	name.Truncation = fyne.TextTruncateEllipsis
+	amount := canvas.NewText(price, color.White)
+	amount.TextSize = theme.TextSize() + 6
+	amount.TextStyle = fyne.TextStyle{Bold: true}
+	body := container.NewBorder(
+		container.NewVBox(name, container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), 0), container.NewHBox(servicesPill(unit, modeColor)))),
+		container.NewHBox(layout.NewSpacer(), delBtn),
+		nil, nil,
+		container.New(layout.NewCustomPaddedLayout(0, 0, theme.InnerPadding(), 0), amount),
+	)
+	return createCardBox(body, color.NRGBA{R: 50, G: 120, B: 200, A: 150}, color.NRGBA{R: 18, G: 27, B: 46, A: 255})
 }
 
 // servicesLockedReason explique pourquoi Stripe et l'activation sont grisés.

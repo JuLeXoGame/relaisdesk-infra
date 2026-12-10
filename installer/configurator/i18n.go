@@ -971,6 +971,42 @@ var messages = map[string]map[Lang]string{
 		LangFR: "Invitation renvoyée.",
 		LangEN: "Invitation resent.",
 	},
+	"team_first_name_label": {
+		LangFR: "Prénom",
+		LangEN: "First name",
+	},
+	"team_last_name_label": {
+		LangFR: "Nom",
+		LangEN: "Last name",
+	},
+	"team_edit_btn": {
+		LangFR: "Modifier",
+		LangEN: "Edit",
+	},
+	"team_edit_title": {
+		LangFR: "Modifier le technicien",
+		LangEN: "Edit technician",
+	},
+	"team_name_too_long": {
+		LangFR: "Le prénom et le nom sont limités à 80 caractères chacun.",
+		LangEN: "First and last names are limited to 80 characters each.",
+	},
+	"team_status_active": {
+		LangFR: "Actif",
+		LangEN: "Active",
+	},
+	"team_status_invited": {
+		LangFR: "Invitation en attente",
+		LangEN: "Invitation pending",
+	},
+	"team_status_expired": {
+		LangFR: "Invitation expirée",
+		LangEN: "Invitation expired",
+	},
+	"team_status_revoked": {
+		LangFR: "Révoqué",
+		LangEN: "Revoked",
+	},
 	"team_folders_btn": {
 		LangFR: "Dossiers",
 		LangEN: "Folders",

@@ -16,6 +16,9 @@ func servicesFixtures() map[string]*customerServiceBilling {
 	rates := []customerServiceRate{
 		{ID: "r1", Label: "Dépannage à distance", Mode: "prepaid", Cents: 2000, Active: true},
 		{ID: "r2", Label: "Maintenance", Mode: "hourly", Cents: 4500, Active: true},
+		{ID: "r3", Label: "Installation d'imprimante réseau et pilotes", Mode: "prepaid", Cents: 3500, Active: true},
+		{ID: "r4", Label: "Assistance urgente", Mode: "hourly", Cents: 9000, Active: true},
+		{ID: "r5", Label: "Sauvegarde", Mode: "prepaid", Cents: 1500, Active: true},
 	}
 	pending := &customerServiceBilling{Available: true, ActiveLicense: true, Terms: terms, Rates: rates}
 	acceptedTerms := terms
