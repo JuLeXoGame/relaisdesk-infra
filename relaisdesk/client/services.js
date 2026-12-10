@@ -16,6 +16,7 @@
       const configurable = next.available && next.active_license && accepted;
       byId('serviceTermsForm').hidden = accepted;
       byId('serviceTermsAccept').checked = false;
+      byId('serviceTermsForm').querySelector('button').disabled = true;
       byId('serviceTermsStatus').textContent = accepted ? `Conditions ${next.terms.version} acceptées le ${new Date(next.terms.accepted_at * 1000).toLocaleString('fr-FR')}.` : 'Acceptez les conditions de cette option avant de configurer Stripe ou de l’activer.';
       setMessage(byId('serviceStatus'), !next.available ? 'Option non activée sur le serveur. Le catalogue est consultable ; aucun nouvel encaissement ne peut être lancé.' : next.merchant.enabled ? 'Prestations activées pour votre entreprise.' : 'Prestations désactivées. Terminez la configuration Stripe avant activation.');
       byId('serviceToggle').textContent = next.merchant.enabled ? 'Désactiver les nouvelles prestations' : 'Activer les prestations';
@@ -65,15 +66,21 @@
     } catch (e) { if (version === generation && state.token === token) report(e); }
   }
   byId('serviceRefresh').addEventListener('click', load);
+  // Le bouton reste grisé tant que la case n'est pas cochée : sans cela, le
+  // navigateur refusait l'envoi avec une simple bulle, facile à manquer.
+  byId('serviceTermsAccept').addEventListener('change', event => {
+    byId('serviceTermsForm').querySelector('button').disabled = !event.currentTarget.checked;
+  });
   byId('serviceTermsForm').addEventListener('submit', async event => {
     event.preventDefault();
-    if (!current?.terms || !byId('serviceTermsAccept').checked) return;
+    if (!byId('serviceTermsAccept').checked) { setMessage(byId('serviceStatus'), 'Cochez d’abord la case d’acceptation des conditions.', true); return; }
+    if (!current?.terms) { setMessage(byId('serviceStatus'), 'Conditions non chargées : cliquez sur « Actualiser ».', true); return; }
     const button = event.currentTarget.querySelector('button'); button.disabled = true;
     try {
       if (current.terms.version !== '2026-09-24-prestations-v2' || current.terms.sha256 !== termsHash) throw new Error('Actualisez le portail pour lire les nouvelles conditions avant acceptation.');
       await request('/terms/accept', 'POST', { accepted: true, version: current.terms.version, sha256: current.terms.sha256 });
       await load();
-    } catch (e) { report(e); } finally { button.disabled = false; }
+    } catch (e) { report(e); } finally { button.disabled = !byId('serviceTermsAccept').checked; }
   });
   byId('serviceConnect').addEventListener('click', async event => {
     const button = event.currentTarget, token = state.token; button.disabled = true;

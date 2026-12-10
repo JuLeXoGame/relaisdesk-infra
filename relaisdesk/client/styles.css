@@ -196,8 +196,10 @@
 .service-step-body p:empty{display:none}
 .service-terms-form{display:grid;gap:10px;justify-items:start}
 .service-links{font-size:14px}
-.service-check{display:flex;align-items:flex-start;gap:10px;font-weight:600;font-size:14px;line-height:1.45}
-.service-check input{width:auto;flex-shrink:0;margin:3px 0 0}
+.service-check{display:flex;align-items:flex-start;gap:12px;font-weight:600;font-size:14px;line-height:1.45;cursor:pointer;padding:12px 14px;border:1px solid #475569;border-radius:10px;background:rgba(59,130,246,.06)}
+.service-check:hover{border-color:#60a5fa}
+.service-check:has(input:checked){border-color:#3b82f6;background:rgba(59,130,246,.14)}
+.service-check input{width:20px;height:20px;padding:0;flex-shrink:0;margin:1px 0 0;accent-color:#3b82f6;cursor:pointer}
 .service-notes{margin-top:16px;padding:12px 14px;border-left:3px solid var(--amber);background:rgba(245,158,11,.06);border-radius:0 10px 10px 0;font-size:13px;color:var(--muted)}
 .service-notes p{margin:0}
 .service-notes p+p{margin-top:6px}
