@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"fyne.io/fyne/v2/theme"
+	"image/color"
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -107,17 +110,20 @@ func buildTeamMemberRow(member customerTeamMember, names map[string]string, fold
 	if foldersLabel == "" {
 		foldersLabel = T("team_all_folders")
 	}
-	row := container.NewVBox(
-		container.NewHBox(
-			widget.NewLabelWithStyle(member.Email, fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-			layout.NewSpacer(),
-			widget.NewLabel(member.Status),
-		),
-		widget.NewLabel(TF("team_member_line", member.LicenseID, foldersLabel)),
-	)
+	statusText, statusColor := teamMemberStatus(member)
+	left := container.NewVBox(container.NewHBox(
+		servicesTitle(member.displayName()),
+		container.NewCenter(servicesPill(statusText, statusColor)),
+	))
+	if member.fullName() != "" {
+		left.Add(servicesMutedText(member.Email))
+	}
+	foldersLine := widget.NewLabel(TF("team_member_line", member.LicenseID, foldersLabel))
+	foldersLine.Wrapping = fyne.TextWrapWord
+	left.Add(foldersLine)
 	actions := []fyne.CanvasObject{}
 	if member.Status != "active" {
-		resendBtn := widget.NewButton(T("team_resend_btn"), func() {
+		resendBtn := servicesSmallButton(T("team_resend_btn"), theme.MailSendIcon(), false, func() {
 			go func() {
 				err := resendTeamInvitation(getCustomerSessionToken(), member.MemberID)
 				fyne.Do(func() {
@@ -136,11 +142,11 @@ func buildTeamMemberRow(member customerTeamMember, names map[string]string, fold
 		})
 		actions = append(actions, resendBtn)
 	}
-	foldersBtn := widget.NewButton(T("team_folders_btn"), func() {
+	editBtn := servicesSmallButton(T("team_edit_btn"), theme.DocumentCreateIcon(), false, func() {
 		openTeamFoldersDialog(member, panelID, relaunch)
 	})
-	revokeBtn := widget.NewButton(T("team_revoke_btn"), func() {
-		dialog.ShowConfirm(T("team_revoke_btn"), TF("team_revoke_confirm", member.Email), func(ok bool) {
+	revokeBtn := servicesSmallButton(T("team_revoke_btn"), theme.DeleteIcon(), false, func() {
+		dialog.ShowConfirm(T("team_revoke_btn"), TF("team_revoke_confirm", member.displayName()), func(ok bool) {
 			if !ok {
 				return
 			}
@@ -159,9 +165,45 @@ func buildTeamMemberRow(member customerTeamMember, names map[string]string, fold
 			}()
 		}, mainWindow)
 	})
-	actions = append(actions, foldersBtn, revokeBtn)
-	row.Add(container.NewHBox(actions...))
-	return createCardBox(row, customerCardBorder, customerCardFill)
+	actions = append(actions, editBtn, revokeBtn)
+	right := container.NewVBox(layout.NewSpacer(), container.NewHBox(actions...), layout.NewSpacer())
+	return createCardBox(container.NewBorder(nil, nil, nil, right, left), customerCardBorder, customerCardFill)
+}
+
+// teamMemberStatus traduit l'état d'un technicien en badge (comme sur le site).
+func teamMemberStatus(member customerTeamMember) (string, color.NRGBA) {
+	switch member.Status {
+	case "active":
+		return T("team_status_active"), servicesGreen
+	case "invited":
+		if exp, err := time.Parse(time.RFC3339, member.InviteExpiresAt); err == nil && time.Now().After(exp) {
+			return T("team_status_expired"), servicesRed
+		}
+		return T("team_status_invited"), servicesOrange
+	case "revoked":
+		return T("team_status_revoked"), servicesRed
+	}
+	return member.Status, servicesSlate
+}
+
+// teamNameEntries crée les champs Prénom et Nom, côte à côte.
+func teamNameEntries(first, last string) (fyne.CanvasObject, *widget.Entry, *widget.Entry) {
+	firstEntry := widget.NewEntry()
+	firstEntry.SetText(first)
+	firstEntry.SetPlaceHolder(T("team_first_name_label"))
+	lastEntry := widget.NewEntry()
+	lastEntry.SetText(last)
+	lastEntry.SetPlaceHolder(T("team_last_name_label"))
+	grid := container.NewGridWithColumns(2,
+		container.NewVBox(widget.NewLabel(T("team_first_name_label")), firstEntry),
+		container.NewVBox(widget.NewLabel(T("team_last_name_label")), lastEntry),
+	)
+	return grid, firstEntry, lastEntry
+}
+
+// teamNamesValid vérifie la longueur des noms (même limite que l'API).
+func teamNamesValid(first, last string) bool {
+	return len([]rune(strings.TrimSpace(first))) <= 80 && len([]rune(strings.TrimSpace(last))) <= 80
 }
 
 // teamPanel reproduit la gestion d'équipe web : invitations, membres,
@@ -243,6 +285,7 @@ func teamPanel(panelID int, relaunch func(int)) fyne.CanvasObject {
 			for _, m := range filterMembersByFolder(team.Members, currentMemberFolderID, memberFolders) {
 				if memberSearchQuery != "" {
 					if !strings.Contains(strings.ToLower(m.Email), memberSearchQuery) &&
+						!strings.Contains(strings.ToLower(m.fullName()), memberSearchQuery) &&
 						!strings.Contains(strings.ToLower(m.LicenseID), memberSearchQuery) &&
 						!strings.Contains(strings.ToLower(m.Status), memberSearchQuery) {
 						continue
@@ -424,6 +467,7 @@ func teamInviteForm(licOptions []string, licByLabel map[string]string, folders [
 	licSelect := widget.NewSelect(licOptions, nil)
 	emailEntry := widget.NewEntry()
 	emailEntry.SetPlaceHolder(T("email_placeholder"))
+	nameGrid, firstEntry, lastEntry := teamNameEntries("", "")
 	byID := map[string]string{}
 	folderCheck := widget.NewCheckGroup(nil, nil)
 	licSelect.OnChanged = func(label string) {
@@ -443,13 +487,17 @@ func teamInviteForm(licOptions []string, licByLabel map[string]string, folders [
 			msg.SetText(T("login_err_empty"))
 			return
 		}
+		if !teamNamesValid(firstEntry.Text, lastEntry.Text) {
+			msg.SetText(T("team_name_too_long"))
+			return
+		}
 		selected := []string{}
 		for _, label := range folderCheck.Selected {
 			selected = append(selected, byID[label])
 		}
 		msg.SetText(T("login_checking"))
 		go func() {
-			text, err := inviteTeamMember(getCustomerSessionToken(), licenseID, email, selected)
+			text, err := inviteTeamMember(getCustomerSessionToken(), licenseID, email, firstEntry.Text, lastEntry.Text, selected)
 			fyne.Do(func() {
 				if err != nil {
 					if isCustomerSessionExpired(err) {
@@ -462,6 +510,8 @@ func teamInviteForm(licOptions []string, licByLabel map[string]string, folders [
 				}
 				msg.SetText(text)
 				emailEntry.SetText("")
+				firstEntry.SetText("")
+				lastEntry.SetText("")
 				relaunch(panelID)
 			})
 		}()
@@ -469,6 +519,7 @@ func teamInviteForm(licOptions []string, licByLabel map[string]string, folders [
 	submit.Importance = widget.HighImportance
 	form.Add(widget.NewLabel(T("team_license_label")))
 	form.Add(licSelect)
+	form.Add(nameGrid)
 	form.Add(widget.NewLabel(T("email_label")))
 	form.Add(emailEntry)
 	form.Add(widget.NewLabel(T("team_folders_label")))
@@ -478,9 +529,24 @@ func teamInviteForm(licOptions []string, licByLabel map[string]string, folders [
 	return form
 }
 
-// teamFoldersDialogContent construit le contenu du dialogue « Dossiers »
-// (extrait pour test headless : un VScroll sans taille min écrase la liste).
+// teamMemberDialog regroupe les champs du dialogue « Modifier ».
+type teamMemberDialog struct {
+	content   fyne.CanvasObject
+	check     *widget.CheckGroup
+	byID      map[string]string
+	firstName *widget.Entry
+	lastName  *widget.Entry
+}
+
+// teamFoldersDialogContent construit le contenu du dialogue « Modifier » :
+// prénom, nom et dossiers autorisés (extrait pour test headless : un VScroll
+// sans taille min écrase la liste).
 func teamFoldersDialogContent(member customerTeamMember, folders []customerFolder) (fyne.CanvasObject, *widget.CheckGroup, map[string]string) {
+	d := teamMemberDialogContent(member, folders)
+	return d.content, d.check, d.byID
+}
+
+func teamMemberDialogContent(member customerTeamMember, folders []customerFolder) teamMemberDialog {
 	labels, byID := sortedFolderOptions(teamFoldersForLicense(folders, member.LicenseID))
 	known := map[string]bool{}
 	for _, id := range byID {
@@ -510,11 +576,16 @@ func teamFoldersDialogContent(member customerTeamMember, folders []customerFolde
 	// Sans taille min, le dialogue se réduit à la MinSize du scroll (32px)
 	// et la liste est inutilisable.
 	scroll.SetMinSize(fyne.NewSize(460, 240))
+	nameGrid, firstEntry, lastEntry := teamNameEntries(member.FirstName, member.LastName)
+	foldersSub := widget.NewLabel(TF("team_folders_dialog_sub", member.displayName()))
+	foldersSub.Wrapping = fyne.TextWrapWord
 	content := container.NewVBox(
-		widget.NewLabel(TF("team_folders_dialog_sub", member.Email)),
+		servicesMutedText(member.Email),
+		nameGrid,
+		foldersSub,
 		scroll,
 	)
-	return content, check, byID
+	return teamMemberDialog{content: content, check: check, byID: byID, firstName: firstEntry, lastName: lastEntry}
 }
 
 func openTeamFoldersDialog(member customerTeamMember, panelID int, relaunch func(int)) {
@@ -540,17 +611,22 @@ func openTeamFoldersDialog(member customerTeamMember, panelID int, relaunch func
 }
 
 func showTeamFoldersDialog(member customerTeamMember, folders []customerFolder, panelID int, relaunch func(int)) {
-	content, check, byID := teamFoldersDialogContent(member, folders)
-	dialog.ShowCustomConfirm(T("team_folders_btn"), T("dialog_save_btn"), T("dialog_cancel_btn"), content, func(ok bool) {
+	d := teamMemberDialogContent(member, folders)
+	dialog.ShowCustomConfirm(T("team_edit_title"), T("dialog_save_btn"), T("dialog_cancel_btn"), d.content, func(ok bool) {
 		if !ok {
 			return
 		}
-		selected := []string{}
-		for _, label := range check.Selected {
-			selected = append(selected, byID[label])
+		if !teamNamesValid(d.firstName.Text, d.lastName.Text) {
+			dialog.ShowError(fmt.Errorf("%s", T("team_name_too_long")), mainWindow)
+			return
 		}
+		selected := []string{}
+		for _, label := range d.check.Selected {
+			selected = append(selected, d.byID[label])
+		}
+		first, last := d.firstName.Text, d.lastName.Text
 		go func() {
-			err := updateTeamMemberFolders(getCustomerSessionToken(), member.MemberID, selected)
+			err := updateTeamMember(getCustomerSessionToken(), member.MemberID, first, last, selected)
 			fyne.Do(func() {
 				if err != nil {
 					if isCustomerSessionExpired(err) {
