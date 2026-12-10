@@ -1,2 +1,6 @@
 * text=auto
 *.sh text eol=lf
+# Legal texts are hashed or sent verbatim: never convert their line endings.
+api/servicelegal/*.txt text eol=lf
+api/mailer/legal/*.txt text eol=lf
+relaisdesk/prestations/*.txt text eol=lf
