@@ -41,3 +41,13 @@ vérification des jetons Google.
 - Redéployer l'API compilée avec Go 1.26.12.
 - Republier les logiciels reconstruits avec Go 1.26.12 (WSL : relancer
   `scripts/setup-wsl-go.sh`).
+
+## Complément : passage à Go 1.27.5 (11 décembre 2026)
+
+`govulncheck -mode=binary` sur l'API compilée avec Go 1.26.12 relève encore
+[GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038) (`encoding/json/v2`,
+consommation mémoire), corrigé seulement dans **Go 1.27.5** ; l'analyse du
+code source de la CI ne le voit pas atteint, mais les symboles sont présents
+dans l'exécutable. L'API de production tournait déjà sur la branche 1.27
+(1.27.4). Le projet passe donc à **Go 1.27.5** : `go.mod`, CI et
+`scripts/setup-wsl-go.sh`. Les compilations fixent `GOTOOLCHAIN=go1.27.5`.
