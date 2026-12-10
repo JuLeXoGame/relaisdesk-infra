@@ -1183,6 +1183,70 @@ var messages = map[string]map[Lang]string{
 		LangFR: "Clôturer « %s » :",
 		LangEN: "Complete \"%s\":",
 	},
+	"services_setup_title": {
+		LangFR: "Mise en route",
+		LangEN: "Getting started",
+	},
+	"services_step_terms": {
+		LangFR: "Accepter les conditions",
+		LangEN: "Accept the terms",
+	},
+	"services_step_stripe": {
+		LangFR: "Relier votre compte Stripe",
+		LangEN: "Connect your Stripe account",
+	},
+	"services_step_enable": {
+		LangFR: "Activer les prestations",
+		LangEN: "Enable services",
+	},
+	"services_step_locked": {
+		LangFR: "Acceptez d'abord les conditions (étape 1).",
+		LangEN: "Accept the terms first (step 1).",
+	},
+	"services_no_license": {
+		LangFR: "Une licence active est nécessaire.",
+		LangEN: "An active licence is required.",
+	},
+	"services_onboard_resume_btn": {
+		LangFR: "Reprendre ou modifier Stripe",
+		LangEN: "Resume or update Stripe",
+	},
+	"services_enable_btn": {
+		LangFR: "Activer",
+		LangEN: "Enable",
+	},
+	"services_disable_btn": {
+		LangFR: "Désactiver les nouvelles prestations",
+		LangEN: "Disable new services",
+	},
+	"services_enabled_status": {
+		LangFR: "Encaissements actifs : vous pouvez facturer vos prestations.",
+		LangEN: "Payments active: you can bill your services.",
+	},
+	"services_disabled_status": {
+		LangFR: "Encaissements désactivés.",
+		LangEN: "Payments disabled.",
+	},
+	"services_rate_hourly_mode": {
+		LangFR: "à l'heure",
+		LangEN: "hourly",
+	},
+	"services_state_prepared": {
+		LangFR: "Préparée",
+		LangEN: "Prepared",
+	},
+	"services_state_open": {
+		LangFR: "En cours",
+		LangEN: "In progress",
+	},
+	"services_state_finished": {
+		LangFR: "Terminée",
+		LangEN: "Finished",
+	},
+	"services_state_cancelled": {
+		LangFR: "Annulée",
+		LangEN: "Cancelled",
+	},
 	"services_unavailable": {
 		LangFR: "Prestations non activées sur le serveur.",
 		LangEN: "Services not enabled on the server.",
