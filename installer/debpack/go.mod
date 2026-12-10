@@ -1,3 +1,3 @@
 module debpack
 
-go 1.26.12
+go 1.27.5
