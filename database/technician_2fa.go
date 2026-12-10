@@ -12,6 +12,9 @@ const (
 	technician2FAChallengeLifetime = 5 * time.Minute
 )
 
+// ErrGoogleAdminOwner refuses Google sign-in for the holder of an ADMIN licence.
+var ErrGoogleAdminOwner = errors.New("la connexion Google n'est pas autorisée pour les comptes administrateur")
+
 // TechnicianAuthResult contains the outcome of a technician login attempt.
 type TechnicianAuthResult struct {
 	SessionToken   string    `json:"session_token,omitempty"`
@@ -423,15 +426,17 @@ func completeTechnicianGoogleLogin(db *sql.DB, lic *License, email, optionalCode
 	if err != nil {
 		return nil, nil, err
 	}
-	// Google OAuth is never permitted to authenticate an ADMIN licence (would
-	// bypass the password/key separation enforced on /api/v1/admin/login).
-	if strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN") {
-		return nil, nil, errors.New("la connexion Google n'est pas autorisée pour les comptes administrateur")
-	}
-
 	memberID, err := technicianMemberTx(tx, lic.LicenseID, email)
 	if err != nil {
 		return nil, nil, errors.New("licence non associée à ce compte")
+	}
+	// Google OAuth never authenticates the holder of an ADMIN licence: their
+	// technician session doubles as an admin session (ValidateAdminSession),
+	// which would bypass the password/key separation of /api/v1/admin/login.
+	// Team members of that licence are ordinary technicians: their sessions
+	// carry team_member_id and are refused as admin sessions.
+	if memberID == "" && strings.EqualFold(strings.TrimSpace(lic.Notes), "ADMIN") {
+		return nil, nil, ErrGoogleAdminOwner
 	}
 
 	enabled, _, _, _, err := getMFAConfigTx(tx, lic.LicenseID, email)
