@@ -4,6 +4,7 @@ import (
 	dbpkg "database"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -149,6 +150,11 @@ func TechnicianGoogleLoginHandler(db *sql.DB, settings ServerSettings, expectedC
 		if err != nil {
 			log.Printf("[TechnicianGoogleLogin] échec pour %s: %v", info.Email, err)
 			time.Sleep(300 * time.Millisecond)
+			if errors.Is(err, dbpkg.ErrGoogleAdminOwner) {
+				// The caller already proved control of this Google account.
+				writeJSONError(w, "Compte administrateur : la connexion Google est désactivée par sécurité. Connectez-vous avec votre e-mail et votre mot de passe.", http.StatusForbidden)
+				return
+			}
 			writeJSONError(w, "Échec de l'authentification Google ou aucune licence active associée", http.StatusUnauthorized)
 			return
 		}
